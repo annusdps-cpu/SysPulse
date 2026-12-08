@@ -1,1 +1,168 @@
-DONE 6A!cat
+package com.syspulse.monitor.ui.tabs
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
+import com.syspulse.monitor.SysPulseApp
+import com.syspulse.monitor.core.ExecutionMode
+import com.syspulse.monitor.data.ProcessEntry
+import com.syspulse.monitor.data.ProcessSortFilter
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProcessesTab(app: SysPulseApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mode by app.preferences.executionMode.collectAsState(initial = ExecutionMode.NATIVE_LIMITED)
+    val whitelist by app.preferences.whitelistPackages.collectAsState(initial = emptySet())
+
+    var query by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(ProcessSortFilter.HIGHEST_RAM) }
+    var entries by remember { mutableStateOf<List<ProcessEntry>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var selectedProc by remember { mutableStateOf<ProcessEntry?>(null) }
+    var snackbarMsg by remember { mutableStateOf<String?>(null) }
+
+    val iconCache = remember { mutableMapOf<String, ImageBitmap>() }
+    fun getAppIcon(pkg: String): ImageBitmap? = iconCache.getOrPut(pkg) {
+        runCatching { context.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull() ?: return null
+    }
+
+    suspend fun reload() {
+        isLoading = true
+        entries = app.processRepo.fetchProcesses(mode)
+        isLoading = false
+    }
+
+    LaunchedEffect(mode) { reload() }
+
+    val displayed = remember(entries, query, activeFilter) {
+        val searchFiltered = entries.filter {
+            query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true)
+        }
+        when (activeFilter) {
+            ProcessSortFilter.HIGHEST_RAM -> searchFiltered.sortedByDescending { it.rssMb }
+            ProcessSortFilter.HIGHEST_CPU -> searchFiltered.sortedByDescending { it.cpuPercent }
+            ProcessSortFilter.USER_APPS -> searchFiltered.filter { !it.isSystem }.sortedByDescending { it.rssMb }
+            ProcessSortFilter.SYSTEM_APPS -> searchFiltered.filter { it.isSystem }.sortedByDescending { it.rssMb }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                placeholder = { Text("Search app or package...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                modifier = Modifier.weight(1f), singleLine = true
+            )
+            IconButton(onClick = { scope.launch { reload() } }) { Icon(Icons.Default.Refresh, contentDescription = "Refresh") }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ProcessSortFilter.entries.forEach { chip ->
+                FilterChip(selected = activeFilter == chip, onClick = { activeFilter = chip }, label = { Text(chip.label) })
+            }
+        }
+
+        snackbarMsg?.let { msg ->
+            AssistChip(
+                onClick = { snackbarMsg = null }, label = { Text(msg) },
+                trailingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp)) }
+            )
+        }
+
+        if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+
+        LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(displayed, key = { it.packageName }) { proc ->
+                val isWhitelisted = whitelist.contains(proc.packageName)
+                val icon = remember(proc.packageName) { getAppIcon(proc.packageName) }
+                ElevatedCard(modifier = Modifier.fillMaxWidth().clickable { selectedProc = proc }) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (icon != null) Image(bitmap = icon, contentDescription = proc.label, modifier = Modifier.size(40.dp))
+                        else Icon(Icons.Default.Android, contentDescription = null, modifier = Modifier.size(40.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(proc.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (isWhitelisted) Icon(Icons.Default.Shield, contentDescription = "Whitelisted", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            }
+                            Text(proc.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (proc.isAutoRestartCulprit) {
+                                Badge(containerColor = Color(0xFFD84315), contentColor = Color.White) {
+                                    Text("Auto-Restart Culprit: ${proc.culpritReason ?: "Respawn"}")
+                                }
+                            }
+                        }
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("${"%.1f".format(proc.rssMb)} MB", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            Text("${"%.1f".format(proc.cpuPercent)}% CPU", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedProc?.let { proc ->
+        val isWhitelisted = whitelist.contains(proc.packageName)
+        ModalBottomSheet(onDismissRequest = { selectedProc = null }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(proc.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("${proc.packageName} • PID ${proc.pid}", fontFamily = FontFamily.Monospace)
+                proc.culpritReason?.let { Text("Culprit Note: $it", color = Color(0xFFD84315), fontWeight = FontWeight.Medium) }
+
+                Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                    scope.launch {
+                        snackbarMsg = app.processRepo.forceStop(proc.packageName, proc.label, mode)
+                        selectedProc = null; reload()
+                    }
+                }) { Text("Force Stop") }
+
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                    scope.launch {
+                        val (_, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                        snackbarMsg = msg; selectedProc = null; reload()
+                    }
+                }) {
+                    Text(if (mode == ExecutionMode.SHIZUKU_FULL) "Deep Freeze (Shizuku pm disable-user)" else "Deep Freeze (Requires Shizuku)")
+                }
+
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                    scope.launch {
+                        val added = app.preferences.toggleWhitelist(proc.packageName)
+                        snackbarMsg = if (added) "Added ${proc.label} to Whitelist" else "Removed ${proc.label} from Whitelist"
+                        selectedProc = null
+                    }
+                }) { Text(if (isWhitelisted) "Remove from Whitelist" else "Add to Whitelist") }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
