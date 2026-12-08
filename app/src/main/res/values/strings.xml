@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">SysPulse</string>
+    <string name="accessibility_desc">Allows SysPulse Native Mode to automate Force Stop and Clear Cache actions on system App Info screens when Shizuku is disabled.</string>
+    <string name="widget_game_boost_desc">2x1 SysPulse RAM Clean &amp; Game Boost</string>
+    <string name="shortcut_boost_short">Game Boost</string>
+    <string name="shortcut_boost_long">Clean RAM, HUD &amp; Launch Game</string>
+    <string name="qs_tile_label">Clean RAM</string>
+</resources>

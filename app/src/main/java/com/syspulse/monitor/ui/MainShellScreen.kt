@@ -1,0 +1,148 @@
+package com.syspulse.monitor.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.syspulse.monitor.SysPulseApp
+import com.syspulse.monitor.core.ExecutionMode
+import com.syspulse.monitor.core.MainTab
+import com.syspulse.monitor.service.FloatingHudService
+import com.syspulse.monitor.ui.tabs.*
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainShellScreen(app: SysPulseApp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLargeScreen = LocalConfiguration.current.screenWidthDp >= 600
+
+    var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    val mode by app.preferences.executionMode.collectAsState(initial = ExecutionMode.NATIVE_LIMITED)
+    val selfFootprint by app.telemetryEngine.selfFootprint.collectAsState()
+    val hudActive by app.telemetryEngine.isFloatingHudActive.collectAsState()
+
+    val tabIcons = mapOf(
+        MainTab.DASHBOARD to Icons.Default.Dashboard,
+        MainTab.PROCESSES to Icons.Default.Memory,
+        MainTab.CLEANUP_GAME to Icons.Default.SportsEsports,
+        MainTab.BATTERY to Icons.Default.BatteryChargingFull,
+        MainTab.NETWORK to Icons.Default.NetworkCheck,
+        MainTab.DEVICE_INFO to Icons.Default.PermDeviceInformation
+    )
+
+    if (showSettings) {
+        SettingsScreen(app = app, onBack = { showSettings = false })
+        return
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("SysPulse", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            val isShizuku = mode == ExecutionMode.SHIZUKU_FULL
+                            Box(
+                                modifier = Modifier
+                                    .background(if (isShizuku) Color(0xFF1B5E20) else Color(0xFFE65100), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        scope.launch {
+                                            app.preferences.setExecutionMode(if (isShizuku) ExecutionMode.NATIVE_LIMITED else ExecutionMode.SHIZUKU_FULL)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(if (isShizuku) "SHIZUKU FULL" else "NATIVE LIMITED", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Text(
+                            "Self PID • ${"%.1f".format(selfFootprint.ramMb)} MB • ${"%.1f".format(selfFootprint.cpuPercent)}% CPU",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        if (!Settings.canDrawOverlays(context)) {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                        } else {
+                            val svc = Intent(context, FloatingHudService::class.java)
+                            if (hudActive) context.stopService(svc) else context.startForegroundService(svc)
+                        }
+                    }) {
+                        Icon(
+                            Icons.Default.PictureInPictureAlt,
+                            contentDescription = "Floating Mini-HUD",
+                            tint = if (hudActive) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                        )
+                    }
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (!isLargeScreen) {
+                NavigationBar {
+                    MainTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = { currentTab = tab },
+                            icon = { Icon(tabIcons.getValue(tab), contentDescription = tab.title) },
+                            label = { Text(tab.title.substringBefore(" "), maxLines = 1, fontSize = 10.sp) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Row(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (isLargeScreen) {
+                NavigationRail {
+                    MainTab.entries.forEach { tab ->
+                        NavigationRailItem(
+                            selected = currentTab == tab,
+                            onClick = { currentTab = tab },
+                            icon = { Icon(tabIcons.getValue(tab), contentDescription = tab.title) },
+                            label = { Text(tab.title, fontSize = 10.sp) }
+                        )
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                when (currentTab) {
+                    MainTab.DASHBOARD -> DashboardTab(app)
+                    MainTab.PROCESSES -> ProcessesTab(app)
+                    MainTab.CLEANUP_GAME -> CleanupGameTab(app)
+                    MainTab.BATTERY -> BatteryTab(app)
+                    MainTab.NETWORK -> NetworkTab(app)
+                    MainTab.DEVICE_INFO -> DeviceInfoTab(app)
+                }
+            }
+        }
+    }
+}
