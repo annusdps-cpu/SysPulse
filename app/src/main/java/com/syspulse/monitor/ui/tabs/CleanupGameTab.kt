@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package com.syspulse.monitor.ui.tabs
 
 import android.content.Intent
@@ -27,7 +29,7 @@ import com.syspulse.monitor.core.PermissionsHubInspector
 import com.syspulse.monitor.data.ProcessEntry
 import kotlinx.coroutines.launch
 
-internal enum class CleanupSection(val title: String) {
+enum class CleanupSection(val title: String) {
     RAM_FREEZE("RAM & Freeze"),
     STORAGE("Storage & Cache"),
     GAME_BOOST("Game Boost")
