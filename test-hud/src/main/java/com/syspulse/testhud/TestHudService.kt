@@ -19,7 +19,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
-import java.io.File
 
 /**
  * Standalone, transparent text overlay used only during SysPulse test sessions.
@@ -32,26 +31,11 @@ class TestHudService : Service() {
     private var windowManager: WindowManager? = null
     private var textView: TextView? = null
     private var lastText = ""
-    private val statusFile = File("/sdcard/Download/Sys-main/test-status.txt")
-
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val text = intent?.getStringExtra("text") ?: return
             lastText = text
             textView?.text = text
-        }
-    }
-
-    private val updateTask = object : Runnable {
-        override fun run() {
-            val text = runCatching {
-                if (statusFile.exists()) statusFile.readText().trim() else "SysPulse Test HUD ready"
-            }.getOrDefault("Waiting for status text...")
-            if (text != lastText) {
-                lastText = text
-                textView?.text = text
-            }
-            handler.postDelayed(this, 500L)
         }
     }
 
@@ -101,7 +85,6 @@ class TestHudService : Service() {
                 registerReceiver(statusReceiver, IntentFilter("com.syspulse.testhud.SET_TEXT"))
             }
         }
-        handler.post(updateTask)
     }
 
     private fun startNotification() {
@@ -139,7 +122,6 @@ class TestHudService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(updateTask)
         runCatching { unregisterReceiver(statusReceiver) }
         textView?.let { view -> windowManager?.let { runCatching { it.removeView(view) } } }
         super.onDestroy()
