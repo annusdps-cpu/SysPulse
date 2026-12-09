@@ -4,7 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -30,6 +33,14 @@ class TestHudService : Service() {
     private var textView: TextView? = null
     private var lastText = ""
     private val statusFile = File("/sdcard/Download/Sys-main/test-status.txt")
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val text = intent?.getStringExtra("text") ?: return
+            lastText = text
+            textView?.text = text
+        }
+    }
 
     private val updateTask = object : Runnable {
         override fun run() {
@@ -83,6 +94,7 @@ class TestHudService : Service() {
             return
         }
         textView = view
+        runCatching { registerReceiver(statusReceiver, IntentFilter("com.syspulse.testhud.SET_TEXT")) }
         handler.post(updateTask)
     }
 
@@ -122,6 +134,7 @@ class TestHudService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(updateTask)
+        runCatching { unregisterReceiver(statusReceiver) }
         textView?.let { view -> windowManager?.let { runCatching { it.removeView(view) } } }
         super.onDestroy()
     }
