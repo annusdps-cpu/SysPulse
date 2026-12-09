@@ -26,7 +26,10 @@ import com.syspulse.monitor.SysPulseApp
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.data.ProcessEntry
 import com.syspulse.monitor.data.ProcessSortFilter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,15 +45,14 @@ fun ProcessesTab(app: SysPulseApp) {
     var isLoading by remember { mutableStateOf(true) }
     var selectedProc by remember { mutableStateOf<ProcessEntry?>(null) }
     var snackbarMsg by remember { mutableStateOf<String?>(null) }
+    var showSystemApps by remember { mutableStateOf(false) }
+    var criticalAction by remember { mutableStateOf<String?>(null) }
 
     val iconCache = remember { mutableMapOf<String, ImageBitmap>() }
-    fun getAppIcon(pkg: String): ImageBitmap? = iconCache.getOrPut(pkg) {
-        runCatching { context.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull() ?: return null
-    }
 
     suspend fun reload() {
         isLoading = true
-        entries = app.processRepo.fetchProcesses(mode)
+        entries = withContext(Dispatchers.IO) { app.processRepo.fetchProcesses(mode) }
         isLoading = false
     }
 
@@ -66,6 +68,12 @@ fun ProcessesTab(app: SysPulseApp) {
             ProcessSortFilter.USER_APPS -> searchFiltered.filter { !it.isSystem }.sortedByDescending { it.rssMb }
             ProcessSortFilter.SYSTEM_APPS -> searchFiltered.filter { it.isSystem }.sortedByDescending { it.rssMb }
         }
+    }
+    val userEntries = displayed.filter { !it.isSystem }
+    val systemEntries = displayed.filter { it.isSystem }
+
+    fun onCardClick(proc: ProcessEntry) {
+        selectedProc = proc
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -98,31 +106,53 @@ fun ProcessesTab(app: SysPulseApp) {
 
         if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
-        LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(displayed, key = { it.packageName }) { proc ->
-                val isWhitelisted = whitelist.contains(proc.packageName)
-                val icon = remember(proc.packageName) { getAppIcon(proc.packageName) }
-                ElevatedCard(modifier = Modifier.fillMaxWidth().clickable { selectedProc = proc }) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (icon != null) Image(bitmap = icon, contentDescription = proc.label, modifier = Modifier.size(40.dp))
-                        else Icon(Icons.Default.Android, contentDescription = null, modifier = Modifier.size(40.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(proc.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                if (isWhitelisted) Icon(Icons.Default.Shield, contentDescription = "Whitelisted", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            }
-                            Text(proc.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (proc.isAutoRestartCulprit) {
-                                Badge(containerColor = Color(0xFFD84315), contentColor = Color.White) {
-                                    Text("Auto-Restart Culprit: ${proc.culpritReason ?: "Respawn"}")
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            when (activeFilter) {
+                ProcessSortFilter.SYSTEM_APPS -> {
+                    items(systemEntries, key = { "sys_${it.packageName}" }) { proc ->
+                        ProcessCard(proc, whitelist, iconCache, context, onClick = { onCardClick(proc) })
+                    }
+                }
+                ProcessSortFilter.USER_APPS -> {
+                    items(userEntries, key = { "usr_${it.packageName}" }) { proc ->
+                        ProcessCard(proc, whitelist, iconCache, context, onClick = { onCardClick(proc) })
+                    }
+                }
+                else -> {
+                    if (userEntries.isNotEmpty()) {
+                        item { Text("Your apps (${userEntries.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
+                        items(userEntries, key = { "usr_${it.packageName}" }) { proc ->
+                            ProcessCard(proc, whitelist, iconCache, context, onClick = { onCardClick(proc) })
+                        }
+                    }
+                    if (systemEntries.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("System apps (${systemEntries.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Switch(checked = showSystemApps, onCheckedChange = { showSystemApps = it })
+                                }
+                                if (showSystemApps) {
+                                    Text(
+                                        "Hidden by default: system processes can be critical to phone functions.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
                         }
-
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("${"%.1f".format(proc.rssMb)} MB", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                            Text("${"%.1f".format(proc.cpuPercent)}% CPU", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                        if (showSystemApps) {
+                            items(systemEntries, key = { "sys_${it.packageName}" }) { proc ->
+                                ProcessCard(proc, whitelist, iconCache, context, onClick = { onCardClick(proc) })
+                            }
                         }
                     }
                 }
@@ -139,16 +169,24 @@ fun ProcessesTab(app: SysPulseApp) {
                 proc.culpritReason?.let { Text("Culprit Note: $it", color = Color(0xFFD84315), fontWeight = FontWeight.Medium) }
 
                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                    scope.launch {
-                        snackbarMsg = app.processRepo.forceStop(proc.packageName, proc.label, mode)
-                        selectedProc = null; reload()
+                    if (app.processRepo.isCriticalSystemPackage(proc.packageName)) {
+                        criticalAction = "force"
+                    } else {
+                        scope.launch {
+                            snackbarMsg = app.processRepo.forceStop(proc.packageName, proc.label, mode)
+                            selectedProc = null; reload()
+                        }
                     }
                 }) { Text("Force Stop") }
 
                 FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                    scope.launch {
-                        val (_, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
-                        snackbarMsg = msg; selectedProc = null; reload()
+                    if (app.processRepo.isCriticalSystemPackage(proc.packageName)) {
+                        criticalAction = "freeze"
+                    } else {
+                        scope.launch {
+                            val (_, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                            snackbarMsg = msg; selectedProc = null; reload()
+                        }
                     }
                 }) {
                     Text(if (mode == ExecutionMode.SHIZUKU_FULL) "Deep Freeze (Shizuku pm disable-user)" else "Deep Freeze (Requires Shizuku)")
@@ -162,6 +200,72 @@ fun ProcessesTab(app: SysPulseApp) {
                     }
                 }) { Text(if (isWhitelisted) "Remove from Whitelist" else "Add to Whitelist") }
                 Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    criticalAction?.let { action ->
+        val proc = selectedProc
+        if (proc != null) {
+            AlertDialog(
+                onDismissRequest = { criticalAction = null },
+                title = { Text("Critical system app") },
+                text = { Text("${proc.label} (${proc.packageName}) is critical to Android. Continuing can break core functions. Are you sure?") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        scope.launch {
+                            snackbarMsg = if (action == "force") {
+                                app.processRepo.forceStop(proc.packageName, proc.label, mode)
+                            } else {
+                                app.processRepo.deepFreeze(proc.packageName, proc.label, mode).second
+                            }
+                            selectedProc = null
+                            criticalAction = null
+                            reload()
+                        }
+                    }) { Text("Yes, continue") }
+                },
+                dismissButton = { TextButton(onClick = { criticalAction = null }) { Text("Cancel") } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProcessCard(
+    proc: ProcessEntry,
+    whitelist: Set<String>,
+    iconCache: MutableMap<String, ImageBitmap>,
+    context: android.content.Context,
+    onClick: () -> Unit
+) {
+    val isWhitelisted = whitelist.contains(proc.packageName)
+    val icon = remember(proc.packageName) {
+        iconCache[proc.packageName] ?: runCatching {
+            context.packageManager.getApplicationIcon(proc.packageName).toBitmap(96, 96).asImageBitmap()
+        }.getOrNull()?.also { iconCache[proc.packageName] = it }
+    }
+    ElevatedCard(modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
+        Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (icon != null) Image(bitmap = icon, contentDescription = proc.label, modifier = Modifier.size(40.dp))
+            else Icon(Icons.Default.Android, contentDescription = null, modifier = Modifier.size(40.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(proc.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (isWhitelisted) Icon(Icons.Default.Shield, contentDescription = "Whitelisted", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                }
+                Text(proc.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (proc.isAutoRestartCulprit) {
+                    Badge(containerColor = Color(0xFFD84315), contentColor = Color.White) {
+                        Text("Auto-Restart Culprit: ${proc.culpritReason ?: "Respawn"}")
+                    }
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text("${String.format(Locale.US, "%.1f", proc.rssMb)} MB", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                Text("${String.format(Locale.US, "%.1f", proc.cpuPercent)}% CPU", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
             }
         }
     }

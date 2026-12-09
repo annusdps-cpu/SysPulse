@@ -46,16 +46,27 @@ internal fun SmartStorageSection(app: SysPulseApp) {
         hasAllFiles = app.storageCleanerRepo.hasAllFilesPermission()
         if (hasUsageAccess) {
             appCaches = app.storageCleanerRepo.scanAppCaches()
-            appCaches.forEach { if (!selectedCaches.containsKey(it.packageName)) selectedCaches[it.packageName] = true }
+        } else {
+            appCaches = emptyList()
         }
         if (hasAllFiles) {
             junkItems = app.storageCleanerRepo.scanExternalStorageJunk()
-            junkItems.forEach { if (!selectedJunk.containsKey(it.path)) selectedJunk[it.path] = true }
+        } else {
+            junkItems = emptyList()
         }
         isScanning = false
     }
 
     LaunchedEffect(Unit) { scanAll() }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) scope.launch { scanAll() }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -84,7 +95,15 @@ internal fun SmartStorageSection(app: SysPulseApp) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 val totalMb = appCaches.sumOf { it.cacheBytes } / (1024f * 1024f)
-                Text("App Caches (${appCaches.size} • ${"%.1f".format(totalMb)} MB)", fontWeight = FontWeight.Bold)
+                Text(
+                    "App Caches (${appCaches.size} • ${String.format(java.util.Locale.US, "%.1f", totalMb)} MB)",
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    val next = !appCaches.all { selectedCaches[it.packageName] == true }
+                    appCaches.forEach { selectedCaches[it.packageName] = next }
+                }) { Text(if (appCaches.all { selectedCaches[it.packageName] == true }) "Clear all" else "Select all") }
                 Button(enabled = appCaches.any { selectedCaches[it.packageName] == true }, onClick = {
                     scope.launch {
                         val chosen = appCaches.filter { selectedCaches[it.packageName] == true }.map { it.packageName }
@@ -111,7 +130,15 @@ internal fun SmartStorageSection(app: SysPulseApp) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 val totalJunkMb = junkItems.sumOf { it.sizeBytes } / (1024f * 1024f)
-                Text("Storage Junk (${junkItems.size} • ${"%.1f".format(totalJunkMb)} MB)", fontWeight = FontWeight.Bold)
+                Text(
+                    "Storage Junk (${junkItems.size} • ${String.format(java.util.Locale.US, "%.1f", totalJunkMb)} MB)",
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    val next = !junkItems.all { selectedJunk[it.path] == true }
+                    junkItems.forEach { selectedJunk[it.path] = next }
+                }) { Text(if (junkItems.all { selectedJunk[it.path] == true }) "Clear all" else "Select all") }
                 FilledTonalButton(enabled = junkItems.any { selectedJunk[it.path] == true }, onClick = {
                     scope.launch {
                         val chosen = junkItems.filter { selectedJunk[it.path] == true }

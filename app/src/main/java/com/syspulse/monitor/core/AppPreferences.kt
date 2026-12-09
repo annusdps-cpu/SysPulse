@@ -27,6 +27,7 @@ class AppPreferences(private val context: Context) {
         val FROZEN_BY_BOOST = stringSetPreferencesKey("frozen_by_boost_packages")
         val GAME_AUTO_HUD = booleanPreferencesKey("game_auto_hud")
         val GAME_FREEZE_PRESET = booleanPreferencesKey("game_freeze_preset")
+        val CLUSTER_LABELS = stringPreferencesKey("core_cluster_labels")
     }
 
     val onboardingCompleted: Flow<Boolean> = context.dataStore.data.map { it[Keys.ONBOARDED] ?: false }
@@ -47,6 +48,12 @@ class AppPreferences(private val context: Context) {
     val frozenByBoost: Flow<Set<String>> = context.dataStore.data.map { it[Keys.FROZEN_BY_BOOST] ?: emptySet() }
     val gameAutoHud: Flow<Boolean> = context.dataStore.data.map { it[Keys.GAME_AUTO_HUD] ?: true }
     val gameFreezePreset: Flow<Boolean> = context.dataStore.data.map { it[Keys.GAME_FREEZE_PRESET] ?: false }
+    val clusterLabels: Flow<Map<String, String>> = context.dataStore.data.map { raw ->
+        (raw[Keys.CLUSTER_LABELS] ?: "").split(';').mapNotNull { entry ->
+            val parts = entry.split('=', limit = 2)
+            if (parts.size == 2) parts[0] to parts[1] else null
+        }.toMap()
+    }
 
     suspend fun setOnboarded(done: Boolean) = context.dataStore.edit { it[Keys.ONBOARDED] = done }
     suspend fun setExecutionMode(mode: ExecutionMode) = context.dataStore.edit { it[Keys.MODE] = mode.name }
@@ -78,4 +85,15 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setFrozenByBoost(pkgs: Set<String>) = context.dataStore.edit { it[Keys.FROZEN_BY_BOOST] = pkgs }
+
+    suspend fun setClusterLabel(id: String, label: String) {
+        context.dataStore.edit { prefs ->
+            val current = (prefs[Keys.CLUSTER_LABELS] ?: "").split(';').mapNotNull { entry ->
+                val parts = entry.split('=', limit = 2)
+                if (parts.size == 2) parts[0] to parts[1] else null
+            }.toMap().toMutableMap()
+            if (label.isBlank()) current.remove(id) else current[id] = label.trim()
+            prefs[Keys.CLUSTER_LABELS] = current.map { "${it.key}=${it.value}" }.joinToString(";")
+        }
+    }
 }

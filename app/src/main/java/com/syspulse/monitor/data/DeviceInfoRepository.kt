@@ -7,18 +7,23 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.media.MediaCodecList
 import android.media.MediaDrm
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.opengl.GLES20
 import android.os.*
+import android.view.Display
 import android.view.WindowManager
+import com.syspulse.monitor.core.CoreTopologyDetector
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.core.ShizukuShellExecutor
+import com.syspulse.monitor.core.ShizukuStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import javax.microedition.khronos.egl.*
 
@@ -29,9 +34,11 @@ class DeviceInfoRepository(
     private val shizuku: ShizukuShellExecutor
 ) {
     suspend fun loadSpecs(mode: ExecutionMode): List<DeviceSpecSection> = withContext(Dispatchers.IO) {
+        val accelerators = acceleratorUsage()
         listOf(
             buildSystemOs(mode),
-            buildSocCpuGpu(),
+            buildSocCpuGpu(accelerators),
+            buildCoreLayout(),
             buildRamStorage(),
             buildDisplay(),
             buildBatteryHardware(),
@@ -57,7 +64,7 @@ class DeviceInfoRepository(
         ))
     }
 
-    private fun buildSocCpuGpu(): DeviceSpecSection {
+    private fun buildSocCpuGpu(accelerators: Map<String, String>): DeviceSpecSection {
         val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}".trim() else Build.HARDWARE
         val cores = Runtime.getRuntime().availableProcessors()
         val maxFreqs = (0 until cores).mapNotNull {
@@ -65,11 +72,46 @@ class DeviceInfoRepository(
         }.distinct().sortedDescending().joinToString(" / ") { "${it}MHz" }.ifBlank { "N/A" }
         val gov = runCatching { File("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").readText().trim() }.getOrDefault("Restricted")
         val (gpuVendor, gpuRenderer, gpuVer) = queryGpuInfo()
-        return DeviceSpecSection("soc", "SoC / CPU / GPU", listOf(
-            "SoC" to soc, "CPU Cores" to "$cores Cores", "Cluster Max MHz" to maxFreqs,
-            "CPU Governor" to gov, "ABIs" to Build.SUPPORTED_ABIS.joinToString(", "),
-            "GPU Vendor" to gpuVendor, "GPU Renderer" to gpuRenderer, "OpenGL ES" to gpuVer
-        ))
+        val topology = runCatching { CoreTopologyDetector.detect() }.getOrNull()
+        val clusterSummary = topology?.clusters?.joinToString(" / ") {
+            "${it.defaultLabel} ${if (it.maxMhz > 0) "${it.maxMhz}MHz" else "?"}"
+        }.orEmpty().ifBlank { maxFreqs }
+
+        val rows = mutableListOf(
+            "SoC" to soc,
+            "CPU Cores" to "$cores Cores",
+            "CPU Clusters" to clusterSummary,
+            "Cluster Max MHz" to maxFreqs,
+            "CPU Governor" to gov,
+            "ABIs" to Build.SUPPORTED_ABIS.joinToString(", "),
+            "GPU Vendor" to gpuVendor,
+            "GPU Renderer" to gpuRenderer,
+            "OpenGL ES" to gpuVer
+        )
+        // Only readable accelerator nodes are surfaced (NPU hidden when unavailable).
+        accelerators.forEach { (label, value) -> rows += label to value }
+        return DeviceSpecSection("soc", "SoC / CPU / GPU", rows)
+    }
+
+    private fun buildCoreLayout(): DeviceSpecSection {
+        val topology = runCatching { CoreTopologyDetector.detect() }.getOrNull()
+        val rows = mutableListOf<Pair<String, String>>()
+        topology?.clusters?.forEach { cluster ->
+            val title = if (cluster.realName != null) {
+                "${cluster.realName} (${cluster.defaultLabel})"
+            } else {
+                "${cluster.defaultLabel} (inferred)"
+            }
+            val detail = buildString {
+                if (cluster.maxMhz > 0) append("${cluster.maxMhz} MHz • ")
+                append("cores ${cluster.coreIndices.joinToString(", ").ifBlank { "?" }}")
+            }
+            rows += title to detail
+        }
+        if (rows.isEmpty()) rows += "Topology" to "Unavailable on this kernel"
+        rows += "Detection Source" to (topology?.source ?: "unavailable")
+        rows += "Naming Note" to "Labels are inferred from cpufreq policies/capacity; rename them in Settings."
+        return DeviceSpecSection("core_layout", "Core Layout", rows)
     }
 
     private fun queryGpuInfo(): Triple<String, String, String> = runCatching {
@@ -88,6 +130,63 @@ class DeviceInfoRepository(
         res
     }.getOrDefault(Triple("N/A", "N/A", "N/A"))
 
+    /**
+     * Best-effort GPU/NPU utilisation probe via vendor sysfs. Returns only values
+     * that are readable and plausibly a percentage (0..100). NPU is omitted
+     * entirely when the vendor does not expose a readable load node.
+     */
+    suspend fun acceleratorUsage(): Map<String, String> {
+        if (runCatching { shizuku.refreshStatus() }.getOrDefault(ShizukuStatus.NOT_RUNNING) != ShizukuStatus.READY) {
+            return emptyMap()
+        }
+        val script = """
+            for p in /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage /sys/class/kgsl/kgsl-3d0/gpubusy /sys/class/devfreq/*gpu*/load /sys/class/devfreq/*mali*/load /sys/devfreq/*gpu*/load; do
+              if [ -r "${'$'}p" ]; then echo "GPU|${'$'}p|${'$'}(cat "${'$'}p" 2>/dev/null | head -n 1)"; fi
+            done
+            for p in /sys/class/devfreq/*npu*/load /sys/class/devfreq/*npu*/device/load /sys/devices/platform/*npu*/load /sys/class/devfreq/*npu*/*_load; do
+              if [ -r "${'$'}p" ]; then echo "NPU|${'$'}p|${'$'}(cat "${'$'}p" 2>/dev/null | head -n 1)"; fi
+            done
+        """.trimIndent()
+        val result = runCatching { shizuku.exec(script, 4000L) }.getOrNull() ?: return emptyMap()
+        if (!result.isSuccess) return emptyMap()
+
+        var gpu: String? = null
+        var npu: String? = null
+        result.stdout.lineSequence().forEach { line ->
+            val parts = line.split('|', limit = 3)
+            if (parts.size != 3) return@forEach
+            val kind = parts[0].trim()
+            val path = parts[1].trim()
+            val raw = parts[2].trim()
+            val pct = parseAcceleratorPercent(raw, path) ?: return@forEach
+            when (kind) {
+                "GPU" -> if (gpu == null) gpu = pct
+                "NPU" -> if (npu == null) npu = pct
+            }
+        }
+        return buildMap {
+            gpu?.let { put("GPU Utilisation", it) }
+            npu?.let { put("NPU Utilisation", it) }
+        }
+    }
+
+    private fun parseAcceleratorPercent(raw: String, path: String): String? {
+        if (raw.isBlank()) return null
+        // kgsl "gpubusy" reports "<busy> <total>" counters instead of a percentage.
+        val tokens = raw.trim().split(Regex("\\s+"))
+        if (tokens.size >= 2 && path.contains("gpubusy")) {
+            val busy = tokens[0].toFloatOrNull() ?: return null
+            val total = tokens[1].toFloatOrNull() ?: return null
+            if (total <= 0f) return null
+            val pct = (busy / total) * 100f
+            if (pct !in 0f..100f) return null
+            return String.format(Locale.US, "%.0f%%", pct)
+        }
+        val value = tokens.firstOrNull()?.toFloatOrNull() ?: return null
+        if (value !in 0f..100f) return null
+        return String.format(Locale.US, "%.0f%%", value)
+    }
+
     private fun buildRamStorage(): DeviceSpecSection {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
@@ -95,46 +194,73 @@ class DeviceInfoRepository(
         val totalGb = stat.totalBytes / (1024f * 1024f * 1024f)
         val freeGb = stat.availableBytes / (1024f * 1024f * 1024f)
         return DeviceSpecSection("ram_storage", "RAM & Storage", listOf(
-            "Physical RAM" to "${mi.totalMem / (1024 * 1024)} MB (${"%.1f".format(mi.totalMem / (1024f * 1024f * 1024f))} GB)",
+            "Physical RAM" to "${mi.totalMem / (1024 * 1024)} MB (${String.format(Locale.US, "%.1f", mi.totalMem / (1024f * 1024f * 1024f))} GB)",
             "Available RAM" to "${mi.availMem / (1024 * 1024)} MB",
             "Low RAM / Mem Class" to "${am.isLowRamDevice} / ${am.memoryClass} MB",
-            "Internal Total" to "${"%.1f".format(totalGb)} GB",
-            "Internal Used / Free" to "${"%.1f".format(totalGb - freeGb)} GB / ${"%.1f".format(freeGb)} GB"
+            "Internal Total" to "${String.format(Locale.US, "%.1f", totalGb)} GB",
+            "Internal Used / Free" to "${String.format(Locale.US, "%.1f", totalGb - freeGb)} GB / ${String.format(Locale.US, "%.1f", freeGb)} GB"
         ))
     }
 
     @Suppress("DEPRECATION")
-    private fun buildDisplay(): DeviceSpecSection {
+    private fun buildDisplay(): DeviceSpecSection = runCatching {
         val dm = context.resources.displayMetrics
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.display else wm.defaultDisplay
-        val rates = display?.supportedModes?.map { it.refreshRate.toInt() }?.distinct()?.sortedDescending()?.joinToString(" / ") { "${it}Hz" } ?: "60Hz"
-        val hdr = display?.hdrCapabilities?.supportedHdrTypes?.joinToString(", ") {
-            when (it) { 1 -> "Dolby Vision"; 2 -> "HDR10"; 3 -> "HLG"; 4 -> "HDR10+"; else -> "HDR-$it" }
-        }?.ifBlank { "None" } ?: "None"
-        return DeviceSpecSection("display", "Display", listOf(
+        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        // context.display throws on non-visual contexts (Application) on Android 15+.
+        val display: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                    ?.getDisplay(Display.DEFAULT_DISPLAY)
+            }.getOrNull()
+        } else {
+            runCatching { windowManager?.defaultDisplay }.getOrNull()
+        }
+        val rates = runCatching {
+            display?.supportedModes?.map { it.refreshRate.toInt() }?.distinct()?.sortedDescending()
+                ?.joinToString(" / ") { "${it}Hz" }
+        }.getOrNull().orEmpty().ifBlank { "60Hz" }
+        val hdr = runCatching {
+            display?.hdrCapabilities?.supportedHdrTypes?.joinToString(", ") {
+                when (it) { 1 -> "Dolby Vision"; 2 -> "HDR10"; 3 -> "HLG"; 4 -> "HDR10+"; else -> "HDR-$it" }
+            }
+        }.getOrNull().orEmpty().ifBlank { if (display != null) "None" else "N/A" }
+        val rate = runCatching { display?.refreshRate ?: 60f }.getOrDefault(60f)
+        DeviceSpecSection("display", "Display", listOf(
             "Resolution" to "${dm.widthPixels} × ${dm.heightPixels} px",
             "Density" to "${dm.densityDpi} dpi (${dm.density}x)",
-            "Refresh Rate" to "${"%.1f".format(display?.refreshRate ?: 60f)} Hz",
+            "Refresh Rate" to "${String.format(Locale.US, "%.1f", rate)} Hz",
             "Supported Rates" to rates,
             "HDR" to hdr,
-            "Wide Color Gamut" to "${display?.isWideColorGamut ?: false}"
+            "Wide Color Gamut" to "${runCatching { display?.isWideColorGamut }.getOrNull() ?: false}"
+        ))
+    }.getOrElse {
+        val dm = context.resources.displayMetrics
+        DeviceSpecSection("display", "Display", listOf(
+            "Resolution" to "${dm.widthPixels} × ${dm.heightPixels} px",
+            "Density" to "${dm.densityDpi} dpi (${dm.density}x)",
+            "Refresh Rate" to "N/A",
+            "Supported Rates" to "N/A",
+            "HDR" to "N/A",
+            "Wide Color Gamut" to "N/A"
         ))
     }
 
     private fun buildBatteryHardware(): DeviceSpecSection {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) / 1000
+        val counter = runCatching {
+            bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        }.getOrDefault(Int.MIN_VALUE)
+        val counterMah = if (counter != Int.MIN_VALUE && counter > 0) counter / 1000 else -1
         val cycles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it >= 0 }?.toString() ?: "N/A"
         } else "Android 14+"
-        val soh = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            bm.getIntProperty(6).takeIf { it in 1..100 }?.let { "$it%" } ?: "N/A"
-        } else "Android 14+"
+        val soh = if (Build.VERSION.SDK_INT >= 35) {
+            runCatching { bm.getIntProperty(10) }.getOrNull()?.takeIf { it in 1..100 }?.let { "$it%" } ?: "N/A"
+        } else "Android 15+"
         return DeviceSpecSection("battery_hw", "Battery Hardware", listOf(
             "Technology" to (intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY) ?: "Li-ion"),
-            "Charge Counter" to if (counter > 0) "$counter mAh" else "N/A",
+            "Charge Counter" to if (counterMah > 0) "$counterMah mAh" else "N/A",
             "Voltage" to "${intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0} mV",
             "Cycle Count" to cycles, "State of Health" to soh
         ))
@@ -150,7 +276,7 @@ class DeviceInfoRepository(
                     CameraCharacteristics.LENS_FACING_FRONT -> "Front"; CameraCharacteristics.LENS_FACING_BACK -> "Back"; else -> "Ext"
                 }
                 val res = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-                val mp = res?.let { "%.1f MP".format((it.width * it.height) / 1_000_000f) } ?: "N/A"
+                val mp = res?.let { String.format(Locale.US, "%.1f MP", (it.width * it.height) / 1_000_000f) } ?: "N/A"
                 val ap = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()?.let { "f/$it" } ?: ""
                 rows += "Camera $id ($facing)" to "$mp $ap".trim()
             }

@@ -43,6 +43,52 @@ class ProcessRepository(
     private val pm = context.packageManager
     private val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     private val killedHistoryMs = ConcurrentHashMap<String, Long>()
+    private val labelCache = ConcurrentHashMap<String, String>()
+
+    companion object {
+        private val CRITICAL_SYSTEM_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.phone",
+            "com.android.server.telecom",
+            "com.android.dialer",
+            "com.android.incallui",
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
+            "com.google.android.dialer",
+            "com.android.providers.telephony",
+            "com.android.providers.contacts",
+            "com.android.permissioncontroller",
+            "com.android.bluetooth",
+            "com.android.nfc",
+            "com.android.shell"
+        )
+    }
+
+    fun isCriticalSystemPackage(pkg: String): Boolean =
+        pkg == context.packageName ||
+            pkg in CRITICAL_SYSTEM_PACKAGES ||
+            pkg.startsWith("com.android.systemui") ||
+            pkg.startsWith("com.android.settings") ||
+            pkg.startsWith("com.android.server.") ||
+            pkg.startsWith("com.android.phone")
+
+    private fun labelFor(pkg: String, info: ApplicationInfo): String =
+        labelCache.getOrPut(pkg) {
+            runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+        }
+
+    private fun noteKilled(pkg: String) {
+        val now = System.currentTimeMillis()
+        killedHistoryMs[pkg] = now
+        if (killedHistoryMs.size > 300) {
+            val cutoff = now - 30 * 60_000L
+            killedHistoryMs.entries.removeIf { it.value < cutoff }
+            if (killedHistoryMs.size > 300) killedHistoryMs.clear()
+        }
+    }
 
     suspend fun fetchProcesses(mode: ExecutionMode): List<ProcessEntry> = withContext(Dispatchers.IO) {
         val raw = if (mode == ExecutionMode.SHIZUKU_FULL) fetchViaShizuku() else fetchViaNative()
@@ -88,7 +134,7 @@ class ProcessRepository(
             ProcessEntry(
                 pid = pid,
                 packageName = procName,
-                label = appInfo.loadLabel(pm).toString(),
+                label = labelFor(procName, appInfo),
                 user = parts[1],
                 rssMb = (parts[2].toFloatOrNull() ?: 0f) / 1024f,
                 cpuPercent = parts[4].toFloatOrNull() ?: 0f,
@@ -124,7 +170,7 @@ class ProcessRepository(
             ProcessEntry(
                 pid = app.uid,
                 packageName = app.packageName,
-                label = app.loadLabel(pm).toString(),
+                label = labelFor(app.packageName, app),
                 user = if (isSystem) "system" else "user",
                 rssMb = if (isRecentBg) 48f else 0f,
                 cpuPercent = 0f,
@@ -138,7 +184,7 @@ class ProcessRepository(
     }
 
     suspend fun forceStop(packageName: String, label: String, mode: ExecutionMode): String {
-        killedHistoryMs[packageName] = System.currentTimeMillis()
+        noteKilled(packageName)
         return if (mode == ExecutionMode.SHIZUKU_FULL) {
             val res = shizuku.exec("am force-stop $packageName")
             if (res.isSuccess) "Force-stopped $label" else "Failed: ${res.stderr}"
@@ -173,7 +219,8 @@ class ProcessRepository(
     fun getFrozenUserPackages(): List<Pair<String, String>> =
         pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.GET_META_DATA)
             .filter { !it.enabled && (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-            .map { it.packageName to it.loadLabel(pm).toString() }
+            .map { it.packageName to labelFor(it.packageName, it) }
+            .sortedBy { it.second.lowercase() }
 
     fun openAppSettings(packageName: String) {
         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {

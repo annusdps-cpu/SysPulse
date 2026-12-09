@@ -37,7 +37,22 @@ data class CoreFreq(
     val coreIndex: Int,
     val curMhz: Int,
     val maxMhz: Int,
-    val usagePercent: Float
+    val usagePercent: Float,
+    val clusterId: String = ""
+)
+
+/** A group of cores that share a frequency policy (a "cluster"). */
+data class CoreCluster(
+    val id: String,
+    val defaultLabel: String,
+    val maxMhz: Int,
+    val coreIndices: List<Int>,
+    val realName: String? = null
+)
+
+data class CoreTopology(
+    val clusters: List<CoreCluster>,
+    val source: String
 )
 
 data class ThermalSensorTemp(

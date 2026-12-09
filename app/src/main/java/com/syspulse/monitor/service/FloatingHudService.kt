@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -48,18 +49,22 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
 
-    private lateinit var windowManager: WindowManager
+    private var windowManager: WindowManager? = null
     private var composeView: ComposeView? = null
 
     override fun onCreate() {
         super.onCreate()
         savedStateController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        startForegroundNotification()
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        runCatching { startForegroundNotification() }
+        val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+        windowManager = wm
+        if (wm == null || !Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
 
         val app = application as SysPulseApp
-        app.telemetryEngine.setFloatingHudActive(true)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -82,7 +87,8 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
 
                 var batt by remember { mutableStateOf<BatteryTelemetry?>(null) }
                 var cleanFeedback by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(samples.size) { batt = app.batteryRepo.inspect(ExecutionMode.NATIVE_LIMITED) }
+                val latestTimestamp = samples.lastOrNull()?.timestampMs ?: 0L
+                LaunchedEffect(latestTimestamp, mode) { batt = app.batteryRepo.inspect(mode) }
 
                 val latest = samples.lastOrNull()
                 val freeRamMb = latest?.let { (it.ramTotalMb - it.ramUsedMb).coerceAtLeast(0L) } ?: 0L
@@ -101,7 +107,7 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                                 change.consume()
                                 params.x += drag.x.roundToInt()
                                 params.y += drag.y.roundToInt()
-                                windowManager.updateViewLayout(this@apply, params)
+                                windowManager?.updateViewLayout(this@apply, params)
                             }
                         }
                     ) {
@@ -137,7 +143,13 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             }
         }
         composeView = view
-        windowManager.addView(view, params)
+        val added = runCatching { wm.addView(view, params) }.isSuccess
+        if (!added) {
+            composeView = null
+            stopSelf()
+            return
+        }
+        app.telemetryEngine.setFloatingHudActive(true)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
     }
@@ -146,7 +158,9 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         val channelId = "syspulse_hud"
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(NotificationChannel(channelId, "Floating Mini-HUD", NotificationManager.IMPORTANCE_LOW))
+            runCatching {
+                nm.createNotificationChannel(NotificationChannel(channelId, "Floating Mini-HUD", NotificationManager.IMPORTANCE_LOW))
+            }
         }
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("SysPulse Mini-HUD Active")
@@ -155,15 +169,17 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(42, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            runCatching { startForeground(42, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+                .onFailure { stopSelf() }
         } else {
-            startForeground(42, notification)
+            runCatching { startForeground(42, notification) }.onFailure { stopSelf() }
         }
     }
 
     override fun onDestroy() {
         (application as SysPulseApp).telemetryEngine.setFloatingHudActive(false)
-        composeView?.let { runCatching { windowManager.removeView(it) } }
+        val wm = windowManager
+        composeView?.let { view -> wm?.let { runCatching { it.removeView(view) } } }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)

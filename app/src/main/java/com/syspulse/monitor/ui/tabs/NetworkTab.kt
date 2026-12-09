@@ -16,6 +16,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.syspulse.monitor.SysPulseApp
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.core.HistoryWindow
@@ -54,6 +57,24 @@ fun NetworkTab(app: SysPulseApp) {
             historyBuckets = buckets
             appUsage = apps
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasUsageAccess = app.storageCleanerRepo.hasUsageStatsPermission()
+                if (hasUsageAccess) {
+                    scope.launch {
+                        val (buckets, apps) = app.networkRepo.queryNetworkHistory(historyWindow)
+                        historyBuckets = buckets
+                        appUsage = apps
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LazyColumn(

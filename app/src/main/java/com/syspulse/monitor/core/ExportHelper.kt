@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 object ExportHelper {
@@ -13,9 +15,11 @@ object ExportHelper {
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
-    fun shareFile(context: Context, fileName: String, mimeType: String, content: String) {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, fileName).apply { writeText(content) }
+    suspend fun shareFile(context: Context, fileName: String, mimeType: String, content: String) {
+        val file = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            File(dir, fileName).apply { writeText(content) }
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val share = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
@@ -23,8 +27,10 @@ object ExportHelper {
             putExtra(Intent.EXTRA_SUBJECT, fileName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(share, "Export $fileName").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        withContext(Dispatchers.Main) {
+            context.startActivity(Intent.createChooser(share, "Export $fileName").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
     }
 }

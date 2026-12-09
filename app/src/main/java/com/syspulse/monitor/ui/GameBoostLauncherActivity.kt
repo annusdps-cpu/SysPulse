@@ -1,6 +1,7 @@
 package com.syspulse.monitor.ui
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -19,8 +20,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 class GameBoostLauncherActivity : ComponentActivity() {
+    companion object {
+        private const val KEY_BOOST_STARTED = "boost_started"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A rotation must not trigger a second one-shot boost.
+        if (savedInstanceState?.getBoolean(KEY_BOOST_STARTED) == true) {
+            finish()
+            return
+        }
         val app = application as SysPulseApp
 
         setContent {
@@ -36,7 +46,9 @@ class GameBoostLauncherActivity : ComponentActivity() {
                     status = app.cleanupGameRepo.runGameBoost(mode, launchTargetGame = false).summary
 
                     if (autoHud && Settings.canDrawOverlays(this@GameBoostLauncherActivity)) {
-                        startForegroundService(Intent(this@GameBoostLauncherActivity, FloatingHudService::class.java))
+                        runCatching {
+                            startForegroundService(Intent(this@GameBoostLauncherActivity, FloatingHudService::class.java))
+                        }
                     }
 
                     delay(550L)
@@ -63,5 +75,10 @@ class GameBoostLauncherActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_BOOST_STARTED, true)
     }
 }

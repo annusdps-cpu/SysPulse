@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.syspulse.monitor.SysPulseApp
+import kotlinx.coroutines.launch
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.core.ExportHelper
 import com.syspulse.monitor.data.DeviceSpecSection
@@ -28,6 +29,7 @@ import com.syspulse.monitor.data.DeviceSpecSection
 @Composable
 fun DeviceInfoTab(app: SysPulseApp) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val mode by app.preferences.executionMode.collectAsState(initial = ExecutionMode.NATIVE_LIMITED)
 
     var sections by remember { mutableStateOf<List<DeviceSpecSection>>(emptyList()) }
@@ -97,7 +99,7 @@ fun DeviceInfoTab(app: SysPulseApp) {
                 copiedNotice = "Copied Spec Sheet to clipboard"
             }) { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Copy Specs") }
             Button(modifier = Modifier.weight(1f), onClick = {
-                ExportHelper.shareFile(context, "device_spec_sheet.txt", "text/plain", buildSpecText())
+                scope.launch { ExportHelper.shareFile(context, "device_spec_sheet.txt", "text/plain", buildSpecText()) }
             }) { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Export") }
         }
 

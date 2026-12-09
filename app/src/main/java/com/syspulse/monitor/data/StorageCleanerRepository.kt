@@ -80,6 +80,7 @@ class StorageCleanerRepository(
 
     suspend fun clearSelectedAppCaches(packages: List<String>, mode: ExecutionMode): String = withContext(Dispatchers.IO) {
         if (packages.isEmpty()) return@withContext "No apps selected."
+        if (!hasUsageStatsPermission()) return@withContext "Usage Access was revoked. Re-grant it to manage app caches."
         if (mode == ExecutionMode.SHIZUKU_FULL) {
             shizuku.exec("pm trim-caches 999999999999")
             packages.forEach { pkg -> shizuku.exec("rm -rf /sdcard/Android/data/$pkg/cache/* 2>/dev/null") }
@@ -147,6 +148,7 @@ class StorageCleanerRepository(
     }
 
     suspend fun deleteJunkItems(items: List<StorageJunkItem>): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        if (!hasAllFilesPermission()) return@withContext 0 to 0L
         var deletedCount = 0
         var freedBytes = 0L
         items.forEach { item ->

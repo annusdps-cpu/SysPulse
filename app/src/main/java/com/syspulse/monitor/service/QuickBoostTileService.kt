@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 class QuickBoostTileService : TileService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile private var running = false
 
     override fun onStartListening() {
         super.onStartListening()
@@ -24,22 +25,39 @@ class QuickBoostTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val tile = qsTile ?: return
-        val app = application as SysPulseApp
+        if (isLocked) {
+            unlockAndRun { runBoost() }
+        } else {
+            runBoost()
+        }
+    }
+
+    private fun runBoost() {
+        if (running) return
+        running = true
+        val tile = qsTile ?: run { running = false; return }
         tile.state = Tile.STATE_ACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) tile.subtitle = "Cleaning..."
         tile.updateTile()
 
         scope.launch {
-            val mode = app.preferences.executionMode.first()
-            val result = app.cleanupGameRepo.quickBoost(mode)
-            val freeMb = readFreeRamMb()
-            qsTile?.let { updated ->
-                updated.state = Tile.STATE_INACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    updated.subtitle = "Freed ${result.reclaimedMb} MB (${freeMb}M free)"
+            var subtitle = "Boost failed"
+            try {
+                val app = application as SysPulseApp
+                val mode = app.preferences.executionMode.first()
+                val result = app.cleanupGameRepo.quickBoost(mode)
+                val freeMb = readFreeRamMb()
+                subtitle = "Freed ${result.reclaimedMb} MB (${freeMb}M free)"
+            } catch (t: Throwable) {
+                subtitle = "Boost failed: ${t.message ?: "unknown error"}"
+            } finally {
+                // Always reset the tile, even on failure or cancellation.
+                qsTile?.let { updated ->
+                    updated.state = Tile.STATE_INACTIVE
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) updated.subtitle = subtitle
+                    updated.updateTile()
                 }
-                updated.updateTile()
+                running = false
             }
         }
     }
