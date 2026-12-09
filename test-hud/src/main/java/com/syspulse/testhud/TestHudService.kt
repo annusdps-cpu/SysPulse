@@ -94,7 +94,13 @@ class TestHudService : Service() {
             return
         }
         textView = view
-        runCatching { registerReceiver(statusReceiver, IntentFilter("com.syspulse.testhud.SET_TEXT")) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(statusReceiver, IntentFilter("com.syspulse.testhud.SET_TEXT"), Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(statusReceiver, IntentFilter("com.syspulse.testhud.SET_TEXT"))
+            }
+        }
         handler.post(updateTask)
     }
 
