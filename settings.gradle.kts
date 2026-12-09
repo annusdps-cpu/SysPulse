@@ -22,4 +22,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "SysPulse"
-include(":app")
+include(":app", ":test-hud")

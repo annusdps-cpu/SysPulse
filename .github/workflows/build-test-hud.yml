@@ -1,0 +1,54 @@
+name: Build SysPulse Test HUD
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, v3-local-build ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.14
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.14'
+
+      - name: Install Android SDK dependencies
+        run: |
+          SDK_MGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          "$SDK_MGR" --install "build-tools;36.0.0"
+          "$SDK_MGR" --install "platforms;android-37.0" || "$SDK_MGR" --install "platforms;android-37"
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+
+      - name: Build Test HUD APK
+        run: gradle :test-hud:assembleDebug --no-daemon --stacktrace
+
+      - name: Publish Test HUD APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp test-hud/build/outputs/apk/debug/test-hud-debug.apk SysPulseTestHud.apk
+          if gh release view test-hud >/dev/null 2>&1; then
+            gh release upload test-hud SysPulseTestHud.apk --clobber
+          else
+            gh release create test-hud SysPulseTestHud.apk \
+              --title "SysPulse Test HUD (test-only overlay)" \
+              --notes "Standalone transparent status overlay for SysPulse test sessions. Not part of the app." \
+              --prerelease
+          fi
