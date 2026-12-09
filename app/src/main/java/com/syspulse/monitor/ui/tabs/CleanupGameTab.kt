@@ -27,6 +27,7 @@ import com.syspulse.monitor.SysPulseApp
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.core.PermissionsHubInspector
 import com.syspulse.monitor.data.ProcessEntry
+import com.syspulse.monitor.ui.components.ConfirmDangerousActionDialog
 import kotlinx.coroutines.launch
 
 enum class CleanupSection(val title: String) {
@@ -82,7 +83,7 @@ private fun RamAndFreezeSection(app: SysPulseApp) {
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var showSystemApps by remember { mutableStateOf(false) }
     var showFrozenSheet by remember { mutableStateOf(false) }
-    var pendingCritical by remember { mutableStateOf<ProcessEntry?>(null) }
+    var pendingAction by remember { mutableStateOf<Pair<ProcessEntry, String>?>(null) }
     var accessibilityOn by remember {
         mutableStateOf(PermissionsHubInspector.isAccessibilityEnabled(context))
     }
@@ -131,7 +132,9 @@ private fun RamAndFreezeSection(app: SysPulseApp) {
                             FilledTonalButton(enabled = hasSelection, onClick = {
                                 scope.launch {
                                     val chosen = procs.map { it.packageName }.filter { selectedPkgs[it] == true }
-                                    statusMsg = app.cleanupGameRepo.cleanPackages(chosen, mode, respectWhitelist = false).summary
+                                    val skipped = chosen.count { whitelist.contains(it) }
+                                    val base = app.cleanupGameRepo.cleanPackages(chosen, mode, respectWhitelist = false).summary
+                                    statusMsg = base + if (skipped > 0) " • $skipped whitelisted were explicitly included" else ""
                                     reload()
                                 }
                             }) { Text("Clean Selected") }
@@ -201,10 +204,11 @@ private fun RamAndFreezeSection(app: SysPulseApp) {
                 whitelisted = whitelist.contains(proc.packageName),
                 mode = mode,
                 onToggle = { checked -> selectedPkgs[proc.packageName] = checked },
-                onCritical = { pendingCritical = proc },
+                onConfirm = { action -> pendingAction = proc to action },
                 onFreeze = {
                     scope.launch {
-                        val (_, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                        val (ok, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                        if (ok) app.preferences.addManuallyFrozen(proc.packageName)
                         statusMsg = msg; reload()
                     }
                 },
@@ -246,7 +250,7 @@ private fun RamAndFreezeSection(app: SysPulseApp) {
                         whitelisted = whitelist.contains(proc.packageName),
                         mode = mode,
                         onToggle = { checked -> selectedPkgs[proc.packageName] = checked },
-                        onCritical = { pendingCritical = proc },
+                        onConfirm = { action -> pendingAction = proc to action },
                         onFreeze = {
                             scope.launch {
                                 val (_, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
@@ -265,23 +269,37 @@ private fun RamAndFreezeSection(app: SysPulseApp) {
         }
     }
 
-    pendingCritical?.let { proc ->
-        AlertDialog(
-            onDismissRequest = { pendingCritical = null },
-            title = { Text("Critical system app") },
-            text = {
-                Text(
-                    "${proc.label} (${proc.packageName}) is a critical system component. " +
-                        "Selecting it for clean/freezing may break core phone functions. Continue only if you know what you are doing."
-                )
+    pendingAction?.let { (proc, action) ->
+        val isCritical = app.processRepo.isCriticalSystemPackage(proc.packageName)
+        ConfirmDangerousActionDialog(
+            title = if (isCritical) "Critical system app" else "System app warning",
+            message = when {
+                isCritical ->
+                    "${proc.label} (${proc.packageName}) is critical to Android. Force stopping or freezing it can break calling, notifications or the launcher. Continue only if you know what you are doing."
+                action == "select" ->
+                    "${proc.label} is a system app. Selecting it for cleaning or freezing may interrupt OS functions. Are you sure?"
+                action == "force" ->
+                    "Force stopping ${proc.label} can interrupt background system functions. Are you sure?"
+                else ->
+                    "Freezing ${proc.label} can prevent this system component from running. Are you sure?"
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    selectedPkgs[proc.packageName] = true
-                    pendingCritical = null
-                }) { Text("I understand, select") }
+            confirmLabel = if (action == "select") "I understand, select" else "Continue",
+            onConfirm = {
+                when (action) {
+                    "select" -> selectedPkgs[proc.packageName] = true
+                    "freeze" -> scope.launch {
+                        val (ok, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                        if (ok) app.preferences.addManuallyFrozen(proc.packageName)
+                        statusMsg = msg; reload()
+                    }
+                    "force" -> scope.launch {
+                        statusMsg = app.processRepo.forceStop(proc.packageName, proc.label, mode)
+                        reload()
+                    }
+                }
+                pendingAction = null
             },
-            dismissButton = { TextButton(onClick = { pendingCritical = null }) { Text("Cancel") } }
+            onDismiss = { pendingAction = null }
         )
     }
 
@@ -307,7 +325,8 @@ private fun RamAndFreezeSection(app: SysPulseApp) {
                             enabled = mode == ExecutionMode.SHIZUKU_FULL,
                             onClick = {
                                 scope.launch {
-                                    val (_, msg) = app.processRepo.unfreeze(pkg, label, mode)
+                                    val (ok, msg) = app.processRepo.unfreeze(pkg, label, mode)
+                                    if (ok) app.preferences.removeManuallyFrozen(pkg)
                                     statusMsg = msg; reload()
                                 }
                             }
@@ -328,7 +347,7 @@ private fun CleanupProcessRow(
     whitelisted: Boolean,
     mode: ExecutionMode,
     onToggle: (Boolean) -> Unit,
-    onCritical: () -> Unit,
+    onConfirm: (String) -> Unit,
     onFreeze: () -> Unit,
     onForceStop: () -> Unit
 ) {
@@ -340,7 +359,7 @@ private fun CleanupProcessRow(
             Checkbox(
                 checked = selected,
                 onCheckedChange = { checked ->
-                    if (checked && app.processRepo.isCriticalSystemPackage(proc.packageName)) onCritical() else onToggle(checked)
+                    if (checked && proc.isSystem) onConfirm("select") else onToggle(checked)
                 }
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -349,7 +368,7 @@ private fun CleanupProcessRow(
                     if (whitelisted) Icon(Icons.Default.Shield, contentDescription = "Whitelisted", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                 }
                 Text(
-                    "${String.format(java.util.Locale.US, "%.1f", proc.rssMb)} MB • ${proc.packageName}",
+                    "${if (proc.rssMb > 0f) String.format(java.util.Locale.US, "%.1f", proc.rssMb) + " MB" else "—"} • ${proc.packageName}",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
@@ -357,11 +376,13 @@ private fun CleanupProcessRow(
                 )
             }
             if (mode == ExecutionMode.SHIZUKU_FULL) {
-                IconButton(onClick = onFreeze) {
+                IconButton(onClick = { if (proc.isSystem) onConfirm("freeze") else onFreeze() }) {
                     Icon(Icons.Default.AcUnit, contentDescription = "Freeze ${proc.label}")
                 }
             } else {
-                TextButton(onClick = onForceStop) { Text("Force stop") }
+                TextButton(onClick = { if (proc.isSystem) onConfirm("force") else onForceStop() }) {
+                    Text("Force stop")
+                }
             }
         }
     }

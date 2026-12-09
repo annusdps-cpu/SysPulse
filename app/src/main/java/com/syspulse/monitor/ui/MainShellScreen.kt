@@ -1,6 +1,7 @@
 package com.syspulse.monitor.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
@@ -44,6 +45,7 @@ fun MainShellScreen(app: SysPulseApp) {
     val shizukuStatus by app.shizukuExecutor.status.collectAsState()
     val selfFootprint by app.telemetryEngine.selfFootprint.collectAsState()
     val hudActive by app.telemetryEngine.isFloatingHudActive.collectAsState()
+    val telemetryDegraded by app.telemetryEngine.isDegraded.collectAsState()
 
     val tabIcons = mapOf(
         MainTab.DASHBOARD to Icons.Default.Dashboard,
@@ -55,6 +57,7 @@ fun MainShellScreen(app: SysPulseApp) {
     )
 
     if (showSettings) {
+        BackHandler(enabled = true) { showSettings = false }
         SettingsScreen(app = app, onBack = { showSettings = false })
         return
     }
@@ -106,6 +109,13 @@ fun MainShellScreen(app: SysPulseApp) {
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (telemetryDegraded) {
+                            Text(
+                                "Telemetry degraded — collection is failing",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 },
                 actions = {

@@ -66,6 +66,7 @@ fun SettingsScreen(app: SysPulseApp, onBack: () -> Unit) {
     var infoPermission by remember { mutableStateOf<HubPermissionId?>(null) }
     var renameCluster by remember { mutableStateOf<CoreCluster?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var modeNotice by remember { mutableStateOf<String?>(null) }
 
     val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permissionStates = PermissionsHubInspector.inspectAll(context, app.shizukuExecutor.refreshStatus())
@@ -160,8 +161,19 @@ fun SettingsScreen(app: SysPulseApp, onBack: () -> Unit) {
                                 "Enable SysPulse's accessibility service so Native Mode can automate Force stop and Clear cache on App Info screens.",
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                                Text("Open Accessibility settings")
+                            Text(
+                                "If it says “Controlled by restricted setting”, open App Info → ⋮ → Allow restricted settings first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFFCCBC)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                                    Text("Accessibility settings")
+                                }
+                                TextButton(onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}")))
+                                }) { Text("App Info") }
                             }
                         }
                     }
@@ -211,12 +223,21 @@ fun SettingsScreen(app: SysPulseApp, onBack: () -> Unit) {
                                 checked = mode == ExecutionMode.SHIZUKU_FULL,
                                 onCheckedChange = { checked ->
                                     scope.launch {
-                                        if (checked && shizukuStatus != ShizukuStatus.READY) app.shizukuExecutor.requestPermission()
-                                        app.preferences.setExecutionMode(if (checked) ExecutionMode.SHIZUKU_FULL else ExecutionMode.NATIVE_LIMITED)
+                                        if (!checked) {
+                                            app.preferences.setExecutionMode(ExecutionMode.NATIVE_LIMITED)
+                                            modeNotice = null
+                                        } else if (shizukuStatus == ShizukuStatus.READY) {
+                                            app.preferences.setExecutionMode(ExecutionMode.SHIZUKU_FULL)
+                                            modeNotice = null
+                                        } else {
+                                            app.shizukuExecutor.requestPermission()
+                                            modeNotice = "Shizuku is ${shizukuStatus.name.replace('_', ' ')} — staying in Native Mode."
+                                        }
                                     }
                                 }
                             )
                         }
+                        modeNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 
                         Text("Polling Interval", fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

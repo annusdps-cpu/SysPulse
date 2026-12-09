@@ -39,7 +39,9 @@ import com.syspulse.monitor.core.UnitFormatter
 import com.syspulse.monitor.data.BatteryTelemetry
 import com.syspulse.monitor.ui.theme.SysPulseTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlin.math.roundToInt
 
 class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
@@ -65,6 +67,7 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         }
 
         val app = application as SysPulseApp
+        val savedPosition = runBlocking { app.preferences.hudPosition.first() }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -72,9 +75,14 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = 36; y = 140 }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = savedPosition.first
+            y = savedPosition.second
+        }
 
         val view = ComposeView(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
             setViewTreeLifecycleOwner(this@FloatingHudService)
             setViewTreeSavedStateRegistryOwner(this@FloatingHudService)
             setContent {
@@ -84,6 +92,7 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 val useFahrenheit by app.preferences.useFahrenheit.collectAsState(initial = false)
                 val useMbps by app.preferences.useMbps.collectAsState(initial = false)
                 val themeStyle by app.preferences.themeStyle.collectAsState(initial = AppThemeStyle.MATERIAL_YOU)
+                val opacity by app.preferences.hudOpacity.collectAsState(initial = 0.6f)
 
                 var batt by remember { mutableStateOf<BatteryTelemetry?>(null) }
                 var cleanFeedback by remember { mutableStateOf<String?>(null) }
@@ -100,10 +109,14 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 SysPulseTheme(themeStyle = themeStyle) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        tonalElevation = 8.dp,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+                        tonalElevation = 0.dp,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = opacity),
                         modifier = Modifier.pointerInput(Unit) {
-                            detectDragGestures { change, drag ->
+                            detectDragGestures(
+                                onDragEnd = {
+                                    scope.launch { app.preferences.setHudPosition(params.x, params.y) }
+                                }
+                            ) { change, drag ->
                                 change.consume()
                                 params.x += drag.x.roundToInt()
                                 params.y += drag.y.roundToInt()
@@ -129,6 +142,20 @@ class FloatingHudService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                                     },
                                     modifier = Modifier.size(28.dp)
                                 ) { Icon(Icons.Default.CleaningServices, contentDescription = "Clean", modifier = Modifier.size(15.dp)) }
+
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val next = when {
+                                                opacity < 0.45f -> 0.6f
+                                                opacity < 0.75f -> 0.85f
+                                                else -> 0.35f
+                                            }
+                                            app.preferences.setHudOpacity(next)
+                                        }
+                                    },
+                                    modifier = Modifier.height(24.dp)
+                                ) { Text("${(opacity * 100).toInt()}%", fontSize = 9.sp) }
 
                                 IconButton(onClick = { stopSelf() }, modifier = Modifier.size(22.dp)) {
                                     Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(14.dp))

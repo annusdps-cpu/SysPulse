@@ -2,7 +2,7 @@ name: Build SysPulse APK
 
 on:
   push:
-    branches: [ main, v2-local-build ]
+    branches: [ main, v2-local-build, v3-local-build ]
   workflow_dispatch:
 
 jobs:

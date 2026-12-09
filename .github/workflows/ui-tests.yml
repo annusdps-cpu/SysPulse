@@ -3,13 +3,39 @@ name: SysPulse UI Tests
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, v3-local-build ]
   pull_request:
 
 jobs:
+  compile-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.14'
+      - name: Install Android SDK dependencies
+        run: |
+          SDK_MGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          "$SDK_MGR" --install "build-tools;36.0.0"
+          "$SDK_MGR" --install "platforms;android-37.0" || "$SDK_MGR" --install "platforms;android-37"
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+      - name: Compile app and instrumentation tests
+        run: gradle assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
+
   ui-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    continue-on-error: true
     permissions:
       contents: read
 

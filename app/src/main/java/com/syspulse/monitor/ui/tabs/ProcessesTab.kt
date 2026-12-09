@@ -26,6 +26,7 @@ import com.syspulse.monitor.SysPulseApp
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.data.ProcessEntry
 import com.syspulse.monitor.data.ProcessSortFilter
+import com.syspulse.monitor.ui.components.ConfirmDangerousActionDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,6 +96,13 @@ fun ProcessesTab(app: SysPulseApp) {
             ProcessSortFilter.entries.forEach { chip ->
                 FilterChip(selected = activeFilter == chip, onClick = { activeFilter = chip }, label = { Text(chip.label) })
             }
+        }
+
+        if (activeFilter == ProcessSortFilter.HIGHEST_CPU && mode == ExecutionMode.NATIVE_LIMITED) {
+            AssistChip(
+                onClick = {},
+                label = { Text("Live CPU needs Shizuku — showing 0% in Native mode", style = MaterialTheme.typography.labelSmall) }
+            )
         }
 
         snackbarMsg?.let { msg ->
@@ -169,7 +177,7 @@ fun ProcessesTab(app: SysPulseApp) {
                 proc.culpritReason?.let { Text("Culprit Note: $it", color = Color(0xFFD84315), fontWeight = FontWeight.Medium) }
 
                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                    if (app.processRepo.isCriticalSystemPackage(proc.packageName)) {
+                    if (proc.isSystem) {
                         criticalAction = "force"
                     } else {
                         scope.launch {
@@ -180,11 +188,12 @@ fun ProcessesTab(app: SysPulseApp) {
                 }) { Text("Force Stop") }
 
                 FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                    if (app.processRepo.isCriticalSystemPackage(proc.packageName)) {
+                    if (proc.isSystem) {
                         criticalAction = "freeze"
                     } else {
                         scope.launch {
-                            val (_, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                            val (ok, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                            if (ok) app.preferences.addManuallyFrozen(proc.packageName)
                             snackbarMsg = msg; selectedProc = null; reload()
                         }
                     }
@@ -207,25 +216,28 @@ fun ProcessesTab(app: SysPulseApp) {
     criticalAction?.let { action ->
         val proc = selectedProc
         if (proc != null) {
-            AlertDialog(
-                onDismissRequest = { criticalAction = null },
-                title = { Text("Critical system app") },
-                text = { Text("${proc.label} (${proc.packageName}) is critical to Android. Continuing can break core functions. Are you sure?") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        scope.launch {
-                            snackbarMsg = if (action == "force") {
-                                app.processRepo.forceStop(proc.packageName, proc.label, mode)
-                            } else {
-                                app.processRepo.deepFreeze(proc.packageName, proc.label, mode).second
-                            }
-                            selectedProc = null
-                            criticalAction = null
-                            reload()
+            val isCritical = app.processRepo.isCriticalSystemPackage(proc.packageName)
+            ConfirmDangerousActionDialog(
+                title = if (isCritical) "Critical system app" else "System app warning",
+                message = "${proc.label} (${proc.packageName}) is a system component. " +
+                    (if (isCritical) "It may be critical to Android and breaking it can affect core functions. " else "") +
+                    (if (action == "force") "Force stopping it may interrupt background services." else "Freezing it may prevent it from running.") +
+                    " Are you sure?",
+                onConfirm = {
+                    scope.launch {
+                        snackbarMsg = if (action == "force") {
+                            app.processRepo.forceStop(proc.packageName, proc.label, mode)
+                        } else {
+                            val (ok, msg) = app.processRepo.deepFreeze(proc.packageName, proc.label, mode)
+                            if (ok) app.preferences.addManuallyFrozen(proc.packageName)
+                            msg
                         }
-                    }) { Text("Yes, continue") }
+                        selectedProc = null
+                        criticalAction = null
+                        reload()
+                    }
                 },
-                dismissButton = { TextButton(onClick = { criticalAction = null }) { Text("Cancel") } }
+                onDismiss = { criticalAction = null }
             )
         }
     }
@@ -264,7 +276,11 @@ private fun ProcessCard(
             }
 
             Column(horizontalAlignment = Alignment.End) {
-                Text("${String.format(Locale.US, "%.1f", proc.rssMb)} MB", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                Text(
+                    if (proc.rssMb > 0f) String.format(Locale.US, "%.1f", proc.rssMb) + " MB" else "—",
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
                 Text("${String.format(Locale.US, "%.1f", proc.cpuPercent)}% CPU", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
             }
         }

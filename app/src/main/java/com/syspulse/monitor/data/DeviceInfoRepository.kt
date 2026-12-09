@@ -33,12 +33,12 @@ class DeviceInfoRepository(
     private val context: Context,
     private val shizuku: ShizukuShellExecutor
 ) {
-    suspend fun loadSpecs(mode: ExecutionMode): List<DeviceSpecSection> = withContext(Dispatchers.IO) {
+    suspend fun loadSpecs(mode: ExecutionMode, clusterLabels: Map<String, String> = emptyMap()): List<DeviceSpecSection> = withContext(Dispatchers.IO) {
         val accelerators = acceleratorUsage()
         listOf(
             buildSystemOs(mode),
             buildSocCpuGpu(accelerators),
-            buildCoreLayout(),
+            buildCoreLayout(clusterLabels),
             buildRamStorage(),
             buildDisplay(),
             buildBatteryHardware(),
@@ -93,14 +93,15 @@ class DeviceInfoRepository(
         return DeviceSpecSection("soc", "SoC / CPU / GPU", rows)
     }
 
-    private fun buildCoreLayout(): DeviceSpecSection {
+    private fun buildCoreLayout(clusterLabels: Map<String, String>): DeviceSpecSection {
         val topology = runCatching { CoreTopologyDetector.detect() }.getOrNull()
         val rows = mutableListOf<Pair<String, String>>()
         topology?.clusters?.forEach { cluster ->
-            val title = if (cluster.realName != null) {
-                "${cluster.realName} (${cluster.defaultLabel})"
-            } else {
-                "${cluster.defaultLabel} (inferred)"
+            val custom = clusterLabels[cluster.id]
+            val title = when {
+                !custom.isNullOrBlank() -> "$custom (renamed)"
+                cluster.realName != null -> "${cluster.realName} (${cluster.defaultLabel})"
+                else -> "${cluster.defaultLabel} (inferred)"
             }
             val detail = buildString {
                 if (cluster.maxMhz > 0) append("${cluster.maxMhz} MHz • ")

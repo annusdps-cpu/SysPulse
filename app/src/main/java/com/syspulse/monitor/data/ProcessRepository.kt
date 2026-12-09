@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import com.syspulse.monitor.core.ExecutionMode
+import com.syspulse.monitor.core.PermissionsHubInspector
 import com.syspulse.monitor.core.ShizukuShellExecutor
 import com.syspulse.monitor.service.TaskGuardAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -190,13 +191,15 @@ class ProcessRepository(
             if (res.isSuccess) "Force-stopped $label" else "Failed: ${res.stderr}"
         } else {
             am.killBackgroundProcesses(packageName)
-            if (TaskGuardAccessibilityService.isEnabled()) {
+            if (PermissionsHubInspector.isAccessibilityEnabled(context)) {
+                // Queue before opening App Info so the service has the action by the time
+                // the Settings window is rendered.
                 TaskGuardAccessibilityService.queueAction(TaskGuardAccessibilityService.PendingAction.FORCE_STOP)
                 openAppSettings(packageName)
-                "Accessibility Force Stop started for $label"
+                "Accessibility Force Stop queued for $label (confirmation may be required)"
             } else {
                 openAppSettings(packageName)
-                "Killed background proc; opened App Info for $label"
+                "Killed background proc; opened App Info for $label — enable Accessibility to auto-force-stop"
             }
         }
     }
