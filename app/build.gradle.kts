@@ -10,6 +10,16 @@ android {
     compileSdk = 37
     buildToolsVersion = "36.0.0"
 
+    // Fixed debug key so every build (local or GitHub Actions) has the same signature.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "syspulse2026"
+            keyAlias = "syspulse_debug"
+            keyPassword = "syspulse2026"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.syspulse.monitor"
         minSdk = 29
