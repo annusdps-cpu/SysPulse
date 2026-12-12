@@ -36,6 +36,7 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.webkit)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
@@ -56,4 +57,17 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.uiautomator)
+}
+
+// Copy the built SYSMAIN web bundle (../SYSMAIN/dist) into app assets.
+// Run ../scripts/sync-web.sh first; this task only stages an existing build.
+val sysmainDist = rootProject.projectDir.parentFile.resolve("SYSMAIN/dist")
+tasks.register<Copy>("syncSysmainWeb") {
+    onlyIf { sysmainDist.resolve("index.html").exists() }
+    from(sysmainDist)
+    into(layout.projectDirectory.dir("src/main/assets/sysmain"))
+}
+
+tasks.named("preBuild") {
+    dependsOn("syncSysmainWeb")
 }
