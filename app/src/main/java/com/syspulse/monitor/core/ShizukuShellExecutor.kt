@@ -3,6 +3,8 @@ package com.syspulse.monitor.core
 import android.content.Context
 import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,35 +50,45 @@ class ShizukuShellExecutor(private val context: Context) {
     }
 
     init {
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
-        Shizuku.addRequestPermissionResultListener(permissionListener)
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(permissionListener)
+        }
         refreshStatus()
     }
 
     fun release() {
-        Shizuku.removeBinderReceivedListener(binderReceivedListener)
-        Shizuku.removeBinderDeadListener(binderDeadListener)
-        Shizuku.removeRequestPermissionResultListener(permissionListener)
+        runCatching {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(permissionListener)
+        }
     }
 
     fun refreshStatus(): ShizukuStatus {
-        val next = when {
-            !isShizukuInstalled() && !Shizuku.pingBinder() -> ShizukuStatus.NOT_INSTALLED
-            !Shizuku.pingBinder() -> ShizukuStatus.NOT_RUNNING
-            Shizuku.isPreV11() -> ShizukuStatus.NOT_RUNNING
-            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED -> ShizukuStatus.PERMISSION_REQUIRED
-            else -> ShizukuStatus.READY
-        }
+        val next = runCatching {
+            val installed = isShizukuInstalled()
+            val alive = Shizuku.pingBinder()
+            when {
+                !installed && !alive -> ShizukuStatus.NOT_INSTALLED
+                !alive -> ShizukuStatus.NOT_RUNNING
+                Shizuku.isPreV11() -> ShizukuStatus.NOT_RUNNING
+                Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED -> ShizukuStatus.PERMISSION_REQUIRED
+                else -> ShizukuStatus.READY
+            }
+        }.getOrDefault(ShizukuStatus.NOT_RUNNING)
         _status.value = next
         return next
     }
 
     fun requestPermission() {
-        if (Shizuku.pingBinder() && !Shizuku.isPreV11() &&
-            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
-        ) {
-            Shizuku.requestPermission(REQUEST_CODE)
+        runCatching {
+            if (Shizuku.pingBinder() && !Shizuku.isPreV11() &&
+                Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
+            ) {
+                Shizuku.requestPermission(REQUEST_CODE)
+            }
         }
         refreshStatus()
     }
@@ -86,26 +98,40 @@ class ShizukuShellExecutor(private val context: Context) {
     }
 
     suspend fun exec(cmd: String, timeoutMs: Long = 5000L): ShellResult = withContext(Dispatchers.IO) {
-        if (refreshStatus() != ShizukuStatus.READY) {
+        val effectiveTimeout = timeoutMs.coerceAtLeast(250L)
+        if (runCatching { refreshStatus() }.getOrDefault(ShizukuStatus.NOT_RUNNING) != ShizukuStatus.READY) {
             return@withContext ShellResult(-1, "", "Shizuku not ready (${_status.value})")
         }
-        withTimeoutOrNull(timeoutMs) {
+        withTimeoutOrNull(effectiveTimeout + 1000L) {
             var process: ShizukuRemoteProcess? = null
             try {
                 val method = newProcessMethod
                     ?: return@withTimeoutOrNull ShellResult(-1, "", "Shizuku.newProcess unavailable")
-                process = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as ShizukuRemoteProcess
-                val stdout = process.inputStream.bufferedReader().use { it.readText() }
-                val stderr = process.errorStream.bufferedReader().use { it.readText() }
-                val finished = process.waitFor(timeoutMs - 200L, TimeUnit.MILLISECONDS)
-                val code = if (finished) process.exitValue() else -1
-                if (!finished) process.destroyForcibly()
-                ShellResult(code, stdout.trim(), stderr.trim())
+                val created = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
+                    ?: return@withTimeoutOrNull ShellResult(-1, "", "Shizuku.newProcess returned null")
+                process = created
+
+                coroutineScope {
+                    val stdoutDeferred = async(Dispatchers.IO) {
+                        runCatching { created.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                    }
+                    val stderrDeferred = async(Dispatchers.IO) {
+                        runCatching { created.errorStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                    }
+                    val finished = runCatching {
+                        created.waitFor(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    }.getOrDefault(false)
+                    if (!finished) runCatching { created.destroyForcibly() }
+                    val code = runCatching { if (finished) created.exitValue() else -1 }.getOrDefault(-1)
+                    val stdout = stdoutDeferred.await()
+                    val stderr = stderrDeferred.await()
+                    ShellResult(code, stdout.trim(), stderr.trim())
+                }
             } catch (t: Throwable) {
                 ShellResult(-1, "", t.message ?: "Shizuku execution failure")
             } finally {
                 runCatching { process?.destroy() }
             }
-        } ?: ShellResult(-2, "", "Command timed out after ${timeoutMs}ms")
+        } ?: ShellResult(-2, "", "Command timed out after ${effectiveTimeout}ms")
     }
 }

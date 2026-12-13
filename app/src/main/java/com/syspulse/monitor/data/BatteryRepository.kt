@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class BatteryTelemetry(
     val levelPercent: Int,
@@ -98,8 +100,10 @@ class BatteryRepository(
             else -> "On Battery"
         }
 
-        val rawUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-        val currentMa = if (abs(rawUa) > 10_000) rawUa / 1000 else rawUa
+        // BATTERY_PROPERTY_CURRENT_NOW is always microamperes (may be signed).
+        val rawUa = runCatching { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) }
+            .getOrDefault(Int.MIN_VALUE)
+        val currentMa = if (rawUa == Int.MIN_VALUE) 0 else (rawUa / 1000f).roundToInt()
         val voltageMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
         val watts = (abs(currentMa) * voltageMv) / 1_000_000f
         val tempC = (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
@@ -115,8 +119,9 @@ class BatteryRepository(
         val cycles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it >= 0 }
         } else null
-        val soh = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            bm.getIntProperty(6).takeIf { it in 1..100 }
+        // Property 6 is STATUS, not health. STATE_OF_HEALTH is property 10 (Android 15+).
+        val soh = if (Build.VERSION.SDK_INT >= 35) {
+            runCatching { bm.getIntProperty(10) }.getOrNull()?.takeIf { it in 1..100 }
         } else null
 
         val wakelocks = if (mode == ExecutionMode.SHIZUKU_FULL) {
@@ -164,7 +169,7 @@ class BatteryRepository(
                 return@withContext uidMah.entries.sortedByDescending { it.value }.mapNotNull { (uid, mah) ->
                     val pkg = pkgMgr.getPackagesForUid(uid)?.firstOrNull() ?: return@mapNotNull null
                     val label = runCatching { pkgMgr.getApplicationInfo(pkg, 0).loadLabel(pkgMgr).toString() }.getOrDefault(pkg)
-                    AppBatteryUsageEntry(pkg, label, (mah / totalMah) * 100f, "${"%.1f".format(mah)} mAh", false)
+                    AppBatteryUsageEntry(pkg, label, (mah / totalMah) * 100f, String.format(Locale.US, "%.1f mAh", mah), false)
                 }.take(30)
             }
         }
@@ -186,7 +191,7 @@ class BatteryRepository(
             appendLine("timestamp_ms,level_pct,current_ma,voltage_mv,watts,temp_c,charging,screen_on")
             samples.forEach { appendLine("${it.timestampMs},${it.levelPercent},${it.currentMa},${it.voltageMv},${it.watts},${it.tempCelsius},${it.isCharging},${it.isScreenOn}") }
             appendLine("\npackage,label,usage_pct,metric")
-            apps.forEach { appendLine("${it.packageName},\"${it.label.replace("\"", "'")}\",${"%.2f".format(it.usagePercent)},${it.estimatedMahOrMinutes}") }
+            apps.forEach { appendLine("${it.packageName},\"${it.label.replace("\"", "'")}\",${String.format(Locale.US, "%.2f", it.usagePercent)},${it.estimatedMahOrMinutes}") }
         }
     }
 

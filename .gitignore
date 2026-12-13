@@ -12,5 +12,8 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+# v3 pins a debug signing key so local + CI APKs share a signature; keep it tracked
+!app/debug.keystore
+*.apk
 # generated web UI bundle (scripts/sync-web.sh)
 app/src/main/assets/sysmain/

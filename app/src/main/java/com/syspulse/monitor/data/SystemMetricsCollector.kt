@@ -93,6 +93,12 @@ class SystemMetricsCollector(
             }
         }
 
+        val clusterByCore = runCatching {
+            CoreTopologyDetector.detect().clusters
+                .flatMap { cluster -> cluster.coreIndices.map { it to cluster.id } }
+                .toMap()
+        }.getOrDefault(emptyMap())
+
         val cores = (0 until coreCount).map { idx ->
             val (curMhz, maxMhz) = freqMap[idx] ?: run {
                 val cur = runCatching { File("/sys/devices/system/cpu/cpu$idx/cpufreq/scaling_cur_freq").readText().trim().toInt() / 1000 }.getOrDefault(0)
@@ -102,7 +108,7 @@ class SystemMetricsCollector(
             val pct = calcPct(idx).let {
                 if (it == 0f && statText.isBlank() && maxMhz > 0) ((curMhz.toFloat() / maxMhz) * 65f).coerceIn(0f, 100f) else it
             }
-            CoreFreq(idx, curMhz, maxMhz.coerceAtLeast(curMhz), pct)
+            CoreFreq(idx, curMhz, maxMhz.coerceAtLeast(curMhz), pct, clusterByCore[idx] ?: "")
         }
 
         val totalPct = if (currentStat.containsKey(-1)) calcPct(-1)

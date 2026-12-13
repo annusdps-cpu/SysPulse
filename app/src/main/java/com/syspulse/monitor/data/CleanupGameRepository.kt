@@ -12,6 +12,7 @@ import com.syspulse.monitor.core.ShizukuShellExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 data class BoostResult(
     val reclaimedMb: Long,
@@ -109,17 +110,41 @@ class CleanupGameRepository(
         if (frozen.isEmpty()) return@withContext "No apps currently frozen by Game Boost."
         if (mode != ExecutionMode.SHIZUKU_FULL) return@withContext "Shizuku Full Mode required to unfreeze (${frozen.size} apps)"
         var restored = 0
+        val stillFrozen = mutableSetOf<String>()
         frozen.forEach { pkg ->
             val res = shizuku.exec("pm enable $pkg")
             if (res.isSuccess || res.stdout.contains("enabled", true)) restored++
+            else stillFrozen += pkg
         }
-        preferences.setFrozenByBoost(emptySet())
-        "Restored $restored apps from Game Boost freeze."
+        // Only packages that were actually restored are removed from tracking.
+        preferences.setFrozenByBoost(stillFrozen)
+        val failedNote = if (stillFrozen.isEmpty()) "" else " • ${stillFrozen.size} failed (kept tracked)"
+        "Restored $restored of ${frozen.size} apps from Game Boost freeze$failedNote."
     }
 
     fun listInstalledUserApps(): List<Pair<String, String>> =
         pm.getInstalledApplications(PackageManager.GET_META_DATA)
             .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
-            .map { it.packageName to it.loadLabel(pm).toString() }
+            .map { it.packageName to labelCached(it) }
             .sortedBy { it.second.lowercase() }
+
+    /** Best-effort game detection: Android game category + package-name hints. */
+    fun listGameCandidates(): List<Pair<String, String>> =
+        pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            .filter { app ->
+                app.packageName != context.packageName &&
+                    ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        app.category == ApplicationInfo.CATEGORY_GAME) ||
+                        app.packageName.contains("game", true) ||
+                        app.packageName.contains(".games.", true))
+            }
+            .map { it.packageName to labelCached(it) }
+            .sortedBy { it.second.lowercase() }
+
+    private val labelCache = ConcurrentHashMap<String, String>()
+
+    private fun labelCached(app: ApplicationInfo): String =
+        labelCache.getOrPut(app.packageName) {
+            runCatching { app.loadLabel(pm).toString() }.getOrDefault(app.packageName)
+        }
 }

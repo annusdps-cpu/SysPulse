@@ -40,8 +40,8 @@ fun BatteryTab(app: SysPulseApp) {
     val historySamples by remember(selectedWindow) { app.batteryRepo.observeHistory(selectedWindow) }.collectAsState(initial = emptyList())
     val drainRates = remember(historySamples) { app.batteryRepo.calculateDrainRates(historySamples) }
 
+    // TelemetryEngine already records periodic Room samples; avoid duplicate rows here.
     LaunchedEffect(mode) {
-        app.batteryRepo.recordSample()
         while (true) { liveInfo = app.batteryRepo.inspect(mode); delay(1500L) }
     }
     LaunchedEffect(selectedWindow, mode) { perAppUsage = app.batteryRepo.getPerAppBatteryUsage(selectedWindow, mode) }

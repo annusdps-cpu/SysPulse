@@ -16,6 +16,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.syspulse.monitor.SysPulseApp
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.core.HistoryWindow
@@ -38,6 +41,8 @@ fun NetworkTab(app: SysPulseApp) {
     val liveSamples by app.telemetryEngine.windowedSamples.collectAsState()
     val liveTimeframe by app.telemetryEngine.selectedTimeframe.collectAsState()
     val latest = liveSamples.lastOrNull()
+    val rateUnit = if (useMbps) " Mbps" else " KB/s"
+    fun Float.displayRate(): Float = if (useMbps) this * 1024f * 8f / 1_000_000f else this
 
     var historyWindow by remember { mutableStateOf(HistoryWindow.D1) }
     var historyBuckets by remember { mutableStateOf<List<NetHistoryBucket>>(emptyList()) }
@@ -54,6 +59,24 @@ fun NetworkTab(app: SysPulseApp) {
             historyBuckets = buckets
             appUsage = apps
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasUsageAccess = app.storageCleanerRepo.hasUsageStatsPermission()
+                if (hasUsageAccess) {
+                    scope.launch {
+                        val (buckets, apps) = app.networkRepo.queryNetworkHistory(historyWindow)
+                        historyBuckets = buckets
+                        appUsage = apps
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LazyColumn(
@@ -96,10 +119,17 @@ fun NetworkTab(app: SysPulseApp) {
                             FilterChip(selected = liveTimeframe == tf, onClick = { app.telemetryEngine.setTimeframe(tf) }, label = { Text(tf.label) })
                         }
                     }
-                    Text("Download (KB/s)", style = MaterialTheme.typography.labelSmall)
-                    InteractiveLineChart(points = liveSamples.map { ChartPoint(it.timestampMs, it.netDownKbps) }, minValue = 0f, maxValue = maxRate, unit = " KB/s")
-                    Text("Upload (KB/s)", style = MaterialTheme.typography.labelSmall)
-                    InteractiveLineChart(points = liveSamples.map { ChartPoint(it.timestampMs, it.netUpKbps) }, minValue = 0f, maxValue = maxRate, unit = " KB/s", lineColor = Color(0xFF00897B))
+                    Text("Download ($rateUnit)", style = MaterialTheme.typography.labelSmall)
+                    InteractiveLineChart(
+                        points = liveSamples.map { ChartPoint(it.timestampMs, it.netDownKbps.displayRate()) },
+                        minValue = 0f, maxValue = maxRate.displayRate(), unit = rateUnit
+                    )
+                    Text("Upload ($rateUnit)", style = MaterialTheme.typography.labelSmall)
+                    InteractiveLineChart(
+                        points = liveSamples.map { ChartPoint(it.timestampMs, it.netUpKbps.displayRate()) },
+                        minValue = 0f, maxValue = maxRate.displayRate(), unit = rateUnit,
+                        lineColor = Color(0xFF00897B)
+                    )
                 }
             }
         }

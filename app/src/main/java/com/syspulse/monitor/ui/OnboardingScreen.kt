@@ -1,9 +1,12 @@
 package com.syspulse.monitor.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.syspulse.monitor.SysPulseApp
@@ -13,6 +16,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun OnboardingScreen(app: SysPulseApp) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val shizukuStatus by app.shizukuExecutor.status.collectAsState()
 
@@ -28,6 +32,11 @@ fun OnboardingScreen(app: SysPulseApp) {
                     Text("Shizuku Full Mode (Recommended)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Runs shell via Shizuku.newProcess for live /proc/stat, per-core MHz, thermal sensors, force-stop, freeze & Game Mode.")
                     Text("Status: $shizukuStatus", style = MaterialTheme.typography.labelMedium)
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                        context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                            ?.let { context.startActivity(it) }
+                            ?: context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku")))
+                    }) { Text("Install / open Shizuku & setup help") }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { app.shizukuExecutor.requestPermission() }) { Text("Grant Shizuku") }
                         Button(

@@ -20,7 +20,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.syspulse.monitor.BuildConfig
 import com.syspulse.monitor.SysPulseApp
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.syspulse.monitor.core.ExecutionMode
 import com.syspulse.monitor.core.ExportHelper
 import com.syspulse.monitor.data.DeviceSpecSection
@@ -28,7 +33,9 @@ import com.syspulse.monitor.data.DeviceSpecSection
 @Composable
 fun DeviceInfoTab(app: SysPulseApp) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val mode by app.preferences.executionMode.collectAsState(initial = ExecutionMode.NATIVE_LIMITED)
+    val clusterLabels by app.preferences.clusterLabels.collectAsState(initial = emptyMap())
 
     var sections by remember { mutableStateOf<List<DeviceSpecSection>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -40,8 +47,8 @@ fun DeviceInfoTab(app: SysPulseApp) {
     var magXyz by remember { mutableStateOf(Triple(0f, 0f, 0f)) }
     var liveSensorsExpanded by remember { mutableStateOf(true) }
 
-    LaunchedEffect(mode) {
-        sections = app.deviceInfoRepo.loadSpecs(mode)
+    LaunchedEffect(mode, clusterLabels) {
+        sections = app.deviceInfoRepo.loadSpecs(mode, clusterLabels)
         sections.forEachIndexed { i, s -> if (!expandedState.containsKey(s.id)) expandedState[s.id] = (i == 0) }
     }
 
@@ -75,6 +82,10 @@ fun DeviceInfoTab(app: SysPulseApp) {
     }
 
     fun buildSpecText(): String = buildString {
+        appendLine("SysPulse v${BuildConfig.VERSION_NAME} — device spec sheet")
+        appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+        appendLine("Captured: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
+        appendLine()
         sections.forEach { sec ->
             appendLine("=== ${sec.title} ===")
             sec.rows.forEach { (k, v) -> appendLine("$k: $v") }
@@ -97,7 +108,7 @@ fun DeviceInfoTab(app: SysPulseApp) {
                 copiedNotice = "Copied Spec Sheet to clipboard"
             }) { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Copy Specs") }
             Button(modifier = Modifier.weight(1f), onClick = {
-                ExportHelper.shareFile(context, "device_spec_sheet.txt", "text/plain", buildSpecText())
+                scope.launch { ExportHelper.shareFile(context, "device_spec_sheet.txt", "text/plain", buildSpecText()) }
             }) { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Export") }
         }
 

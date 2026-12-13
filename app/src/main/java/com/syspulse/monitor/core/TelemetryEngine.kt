@@ -1,5 +1,6 @@
 package com.syspulse.monitor.core
 
+import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -7,6 +8,8 @@ import com.syspulse.monitor.data.BatteryRepository
 import com.syspulse.monitor.data.SystemMetricsCollector
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class TelemetryEngine(
     private val preferences: AppPreferences,
@@ -21,10 +24,14 @@ class TelemetryEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pollingJob: Job? = null
     private var lastBatteryDbLogMs = 0L
+    private val collectMutex = Mutex()
 
-    private val _isForeground = MutableStateFlow(true)
+    private val _isForeground = MutableStateFlow(false)
     private val _isFloatingHudActive = MutableStateFlow(false)
     val isFloatingHudActive: StateFlow<Boolean> = _isFloatingHudActive.asStateFlow()
+
+    private val _isDegraded = MutableStateFlow(false)
+    val isDegraded: StateFlow<Boolean> = _isDegraded.asStateFlow()
 
     private val _selectedTimeframe = MutableStateFlow(Timeframe.S30)
     val selectedTimeframe: StateFlow<Timeframe> = _selectedTimeframe.asStateFlow()
@@ -72,13 +79,11 @@ class TelemetryEngine(
             while (isActive) {
                 val mode = preferences.executionMode.first()
                 val interval = preferences.pollIntervalMs.first().coerceIn(1000L, 5000L)
-                runCatching { collector.collect(mode) }.getOrNull()?.let { sample ->
-                    _samples.update { (it + sample).takeLast(MAX_RING_SECONDS * 2) }
-                }
-                _selfFootprint.value = selfMonitor.sample()
-                val now = System.currentTimeMillis()
-                if (now - lastBatteryDbLogMs >= 60_000L) {
-                    lastBatteryDbLogMs = now
+                collectOnce(mode)
+                _selfFootprint.value = runCatching { selfMonitor.sample() }.getOrDefault(SelfFootprint())
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (nowElapsed - lastBatteryDbLogMs >= 60_000L) {
+                    lastBatteryDbLogMs = nowElapsed
                     runCatching { batteryRepo.recordSample() }
                 }
                 delay(interval)
@@ -86,10 +91,21 @@ class TelemetryEngine(
         }
     }
 
+    private suspend fun collectOnce(mode: ExecutionMode) {
+        val result = runCatching {
+            collectMutex.withLock { collector.collect(mode) }
+        }
+        result.onSuccess { sample ->
+            _isDegraded.value = false
+            _samples.update { (it + sample).takeLast(MAX_RING_SECONDS * 2) }
+        }.onFailure {
+            _isDegraded.value = true
+        }
+    }
+
     suspend fun collectOnceNow() {
         val mode = preferences.executionMode.first()
-        val sample = runCatching { collector.collect(mode) }.getOrNull() ?: return
-        _samples.update { (it + sample).takeLast(MAX_RING_SECONDS * 2) }
-        _selfFootprint.value = selfMonitor.sample()
+        collectOnce(mode)
+        _selfFootprint.value = runCatching { selfMonitor.sample() }.getOrDefault(SelfFootprint())
     }
 }
