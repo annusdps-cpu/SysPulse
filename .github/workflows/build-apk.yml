@@ -32,6 +32,30 @@ jobs:
           yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
           "$SDK_MGR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
 
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Checkout SYSMAIN web UI
+        uses: actions/checkout@v4
+        with:
+          repository: annusdps-cpu/SYSMAIN
+          ref: sysmain-ui
+          path: .sysmain-src
+
+      # The UI bundle is gitignored in both repos, so CI must build and stage it
+      # or the APK ships without the WebView content.
+      - name: Build SYSMAIN web UI
+        run: |
+          cd .sysmain-src
+          npm ci
+          npm run build
+          rm -rf ../app/src/main/assets/sysmain
+          mkdir -p ../app/src/main/assets/sysmain
+          cp -r dist/. ../app/src/main/assets/sysmain/
+          test -f ../app/src/main/assets/sysmain/index.html
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
