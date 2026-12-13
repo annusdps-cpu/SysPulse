@@ -7,13 +7,16 @@ plugins {
 
 android {
     namespace = "com.syspulse.monitor"
-    compileSdk = 37
+    // 37 is not usable with AGP 8.11: the platform installs as android-37.0 and
+    // AGP only resolves android-37 ("Failed to find target with hash string").
+    // 36 is the newest API AGP 8.11 supports; revisit when AGP 9 is available.
+    compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.syspulse.monitor"
         minSdk = 29
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
