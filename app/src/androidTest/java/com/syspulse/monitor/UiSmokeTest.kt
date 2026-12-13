@@ -27,6 +27,9 @@ class UiSmokeTest {
     private lateinit var device: UiDevice
     private val timeout = 30_000L
 
+    private val packageName: String
+        get() = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+
     @Before
     fun launchApp() {
         device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
@@ -116,7 +119,8 @@ class UiSmokeTest {
         device.pressBack()
         assertTrue(
             "Did not return to main shell",
-            device.wait(Until.hasObject(By.text("SYSMAIN")), timeout)
+            device.wait(Until.hasObject(By.text("SYSMAIN")), timeout) &&
+                device.currentPackageName == packageName
         )
     }
 
@@ -128,9 +132,13 @@ class UiSmokeTest {
         device.waitForIdle()
 
         device.pressBack()
+        device.waitForIdle()
+        // The launcher icon is now labelled SYSMAIN, so text alone would pass even
+        // if the activity closed. Assert the app is still the foreground package.
         assertTrue(
             "Hardware Back closed the app instead of returning to Summary",
-            device.wait(Until.hasObject(By.text("SYSMAIN")), timeout)
+            device.wait(Until.hasObject(By.text("Summary")), timeout) &&
+                device.currentPackageName == packageName
         )
     }
 }
